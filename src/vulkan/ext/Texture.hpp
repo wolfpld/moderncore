@@ -8,6 +8,7 @@
 #include "vulkan/VlkBase.hpp"
 #include "vulkan/VlkImage.hpp"
 #include "vulkan/VlkImageView.hpp"
+#include "vulkan/ext/ImageModel.hpp"
 
 class Bitmap;
 class BitmapHdr;
@@ -18,17 +19,17 @@ class TaskDispatch;
 class VlkDevice;
 class VlkFence;
 
-class Texture : public VlkBase
+class Texture : public VlkBase, public ImageModel
 {
 public:
     Texture( VlkDevice& device, const Bitmap& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td = nullptr, MipGen* mipGen = nullptr );
     Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td = nullptr, MipGen* mipGen = nullptr );
     NoCopy( Texture );
 
-    std::shared_ptr<Bitmap> ReadbackSdr( VlkDevice& device ) const;
-    std::shared_ptr<BitmapHdrHalf> ReadbackHdr( VlkDevice& device ) const;
+    std::shared_ptr<Bitmap> ReadbackSdr( VlkDevice& device ) const override;
+    std::shared_ptr<BitmapHdrHalf> ReadbackHdr( VlkDevice& device ) const override;
 
-    [[nodiscard]] VkFormat Format() const { return m_format; }
+    [[nodiscard]] VkFormat Format() const override { return m_format; }
 
     operator VkImage() const { return *m_image; }
     operator VkImageView() const { return *m_imageView; }

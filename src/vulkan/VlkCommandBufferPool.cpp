@@ -63,5 +63,6 @@ void VlkCommandBufferPool::End( VkCommandBuffer cmdBuf )
 
 void VlkCommandBufferPool::Release( VkCommandBuffer cmdBuf )
 {
+    std::lock_guard lock( m_pool );
     m_free.push_back( cmdBuf );
 }

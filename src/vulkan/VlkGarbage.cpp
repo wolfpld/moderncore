@@ -15,13 +15,33 @@ VlkGarbage::VlkGarbage()
 
 VlkGarbage::~VlkGarbage()
 {
-    m_shutdown.store( true, std::memory_order_release );
-    m_cv.notify_all();
+    {
+        std::lock_guard lock( m_lock );
+        m_shutdown.store( true, std::memory_order_release );
+        m_cv.notify_all();
+    }
+    if( m_reaper.joinable() ) m_reaper.join();
+}
+
+void VlkGarbage::Shutdown()
+{
+    {
+        std::lock_guard lock( m_lock );
+        m_shutdown.store( true, std::memory_order_release );
+        m_cv.notify_all();
+    }
     m_reaper.join();
 
-    if( m_garbage.empty() ) return;
-    mclog( LogLevel::Debug, "Waiting for %zu garbage sets", m_garbage.size() );
-    for( auto& g : m_garbage ) g.first->Wait();
+    std::unique_lock lock( m_lock );
+    while( !m_garbage.empty() )
+    {
+        mclog( LogLevel::Debug, "Waiting for %zu garbage sets", m_garbage.size() );
+        for( auto& g : m_garbage ) g.first->Wait();
+        auto drained = std::move( m_garbage );
+        lock.unlock();
+        drained.clear();
+        lock.lock();
+    }
 }
 
 void VlkGarbage::Recycle( std::shared_ptr<VlkFence> fence, std::shared_ptr<VlkBase>&& object )

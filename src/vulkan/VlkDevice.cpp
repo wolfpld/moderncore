@@ -479,7 +479,7 @@ VlkDevice::VlkDevice( VlkInstance& instance, std::shared_ptr<VlkPhysicalDevice> 
 VlkDevice::~VlkDevice()
 {
     m_stagingRing.reset();
-    m_garbage.reset();
+    m_garbage->Shutdown();
 
 #ifdef TRACY_ENABLE
     TracyVkDestroy( m_tracyCtx );

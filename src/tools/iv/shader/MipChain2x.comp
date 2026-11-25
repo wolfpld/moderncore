@@ -1,0 +1,89 @@
+#version 450
+#include "vulkan/shader/MipGenWeights.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout( binding = 0 ) uniform sampler2D srcImage;
+layout( binding = 1 ) uniform writeonly image2D dstImage;
+layout( push_constant ) uniform Push
+{
+    uint srcPlaneW;
+    uint srcPlaneH;
+    uint dstPlaneW;
+    uint dstPlaneH;
+    uint srcX;
+    uint srcY;
+    uint srcW;
+    uint srcH;
+    uint dstX;
+    uint dstY;
+    uint dstW;
+    uint dstH;
+    uint encodeSrgb;
+} push;
+
+shared int sxIdx[8][maxTaps];
+shared float sxW[8][maxTaps];
+shared int sxN[8];
+shared int syIdx[8][maxTaps];
+shared float syW[8][maxTaps];
+shared int syN[8];
+
+void main()
+{
+    int li = int( gl_LocalInvocationIndex );
+    int cx = int( gl_LocalInvocationID.x );
+    int cy = int( gl_LocalInvocationID.y );
+    if( li < 8 )
+    {
+        int idx[maxTaps]; float w[maxTaps]; int count;
+        AxisTaps( int( push.dstX ) + int( gl_WorkGroupID.x ) * 8 + li, int( push.srcPlaneW ), int( push.dstPlaneW ), idx, w, count );
+        sxN[li] = count;
+        for( int k = 0; k < count; k++ )
+        {
+            sxIdx[li][k] = idx[k];
+            sxW[li][k] = w[k];
+        }
+    }
+    else if( li < 16 )
+    {
+        int idx[maxTaps]; float w[maxTaps]; int count;
+        AxisTaps( int( push.dstY ) + int( gl_WorkGroupID.y ) * 8 + ( li - 8 ), int( push.srcPlaneH ), int( push.dstPlaneH ), idx, w, count );
+        syN[li - 8] = count;
+        for( int k = 0; k < count; k++ )
+        {
+            syIdx[li - 8][k] = idx[k];
+            syW[li - 8][k] = w[k];
+        }
+    }
+    barrier();
+
+    ivec2 dst = ivec2( gl_GlobalInvocationID.xy );
+    if( dst.x >= int( push.dstW ) || dst.y >= int( push.dstH ) ) return;
+
+    int xn = sxN[cx];
+    int yn = syN[cy];
+
+    vec4 acc = vec4( 0.0 );
+    for( int j = 0; j < yn; j++ )
+    {
+        vec4 row = vec4( 0.0 );
+        int sy = clamp( clamp( syIdx[cy][j], 0, int( push.srcPlaneH ) - 1 ) - int( push.srcY ), 0, int( push.srcH ) - 1 );
+        for( int i = 0; i < xn; i++ )
+        {
+            int sx = clamp( clamp( sxIdx[cx][i], 0, int( push.srcPlaneW ) - 1 ) - int( push.srcX ), 0, int( push.srcW ) - 1 );
+            vec4 s = texelFetch( srcImage, ivec2( sx, sy ), 0 );
+            row += sxW[cx][i] * vec4( s.rgb * s.a, s.a );
+        }
+        acc += syW[cy][j] * row;
+    }
+
+    vec4 outColor = acc;
+    if( acc.a >= MIPGEN_ALPHA_TOO_SMALL ) outColor.rgb = acc.rgb * ( 1.0 / acc.a );
+
+    if( push.encodeSrgb != 0u )
+    {
+        outColor.rgb = vec3( SrgbEncode( outColor.r ), SrgbEncode( outColor.g ), SrgbEncode( outColor.b ) );
+    }
+
+    imageStore( dstImage, dst, outColor );
+}

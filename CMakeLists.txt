@@ -509,6 +509,7 @@ set(IV_SRC
     src/tools/iv/BusyIndicator.cpp
     src/tools/iv/ImageProvider.cpp
     src/tools/iv/ImageView.cpp
+    src/tools/iv/PyramidBuilder.cpp
     src/tools/iv/iv.cpp
     src/tools/iv/Selection.cpp
     src/tools/iv/Viewport.cpp
@@ -521,6 +522,7 @@ EmbedShader(IV_SRC BackgroundVert src/tools/iv/shader/Background.vert)
 EmbedShader(IV_SRC BackgroundFrag src/tools/iv/shader/Background.frag)
 EmbedShader(IV_SRC BackgroundPqFrag src/tools/iv/shader/BackgroundPq.frag)
 EmbedShader(IV_SRC BusyIndicatorVert src/tools/iv/shader/BusyIndicator.vert)
+EmbedShader(IV_SRC MipChain2xComp src/tools/iv/shader/MipChain2x.comp)
 EmbedShader(IV_SRC NearestFrag src/tools/iv/shader/Nearest.frag)
 EmbedShader(IV_SRC NearestPqFrag src/tools/iv/shader/NearestPq.frag)
 EmbedShader(IV_SRC SelectionVert src/tools/iv/shader/Selection.vert)

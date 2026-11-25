@@ -1,0 +1,8 @@
+#ifndef TILEDGEOMETRY_H
+#define TILEDGEOMETRY_H
+
+#define IV_TILE_SIZE 2048
+#define IV_TILE_HALO 2
+#define IV_TILE_PITCH ( IV_TILE_SIZE + 2 * IV_TILE_HALO )
+
+#endif

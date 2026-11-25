@@ -510,6 +510,7 @@ set(IV_SRC
     src/tools/iv/ImageProvider.cpp
     src/tools/iv/ImageView.cpp
     src/tools/iv/PyramidBuilder.cpp
+    src/tools/iv/TiledImage.cpp
     src/tools/iv/iv.cpp
     src/tools/iv/Selection.cpp
     src/tools/iv/Viewport.cpp
@@ -535,6 +536,9 @@ EmbedShader(IV_SRC TexturingFrag src/tools/iv/shader/Texturing.frag)
 EmbedShader(IV_SRC TexturingPqFrag src/tools/iv/shader/TexturingPq.frag)
 EmbedShader(IV_SRC TexturingAlphaFrag src/tools/iv/shader/TexturingAlpha.frag)
 EmbedShader(IV_SRC TexturingAlphaPqFrag src/tools/iv/shader/TexturingAlphaPq.frag)
+EmbedShader(IV_SRC TiledVert src/tools/iv/shader/Tiled.vert)
+EmbedShader(IV_SRC TiledFrag src/tools/iv/shader/Tiled.frag)
+EmbedShader(IV_SRC TiledPqFrag src/tools/iv/shader/TiledPq.frag)
 
 
 add_executable(iv ${IV_SRC})

@@ -5,10 +5,12 @@
 
 #include "util/NoCopy.hpp"
 
+class VlkDevice;
+
 class VlkFence
 {
 public:
-    explicit VlkFence( VkDevice device, VkFenceCreateFlags flags = 0 );
+    explicit VlkFence( VlkDevice& device, VkFenceCreateFlags flags = 0 );
     ~VlkFence();
 
     NoCopy( VlkFence );
@@ -19,6 +21,10 @@ public:
     operator VkFence&() { return m_fence; }
 
 private:
+    friend class VlkDevice;
+
+    VlkFence( VlkDevice& device, VkFence fence );
+
+    VlkDevice& m_device;
     VkFence m_fence;
-    VkDevice m_device;
 };

@@ -394,7 +394,7 @@ VlkCommandBuffer& WaylandWindow::BeginFrame()
         }
     }
 
-    frame.renderFence->Reset();
+    frame.renderFence = m_vkDevice->AcquireFence();
     frame.commandBuffer->lock();
     frame.commandBuffer->Reset();
     frame.commandBuffer->Begin( VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, false );

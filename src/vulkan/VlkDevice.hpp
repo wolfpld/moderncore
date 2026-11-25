@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 #include <vulkan/vulkan.h>
 #include <tracy/TracyVulkan.hpp>
 #include <vk_mem_alloc.h>
@@ -16,6 +17,7 @@
 class VlkStagingRing;
 class VlkCommandBuffer;
 class VlkCommandPool;
+class VlkFence;
 class VlkGarbage;
 class VlkInstance;
 
@@ -63,6 +65,8 @@ public:
 
     [[nodiscard]] VlkStagingRing& GetStagingRing();
 
+    [[nodiscard]] std::shared_ptr<VlkFence> AcquireFence();
+
     operator VkDevice() const { return m_device; }
     operator VkPhysicalDevice() const { return *m_physDev; }
     operator VmaAllocator() const { return m_allocator; }
@@ -75,6 +79,10 @@ public:
     void unlock( QueueType type ) { CheckPanic( m_queueLock[(int)type], "Queue lock does not exist" ); m_queueLock[(int)type]->unlock(); }
 
 private:
+    friend class VlkFence;
+
+    void RetireFence( VkFence fence );
+
     VkDevice m_device;
     std::shared_ptr<VlkPhysicalDevice> m_physDev;
 
@@ -93,6 +101,10 @@ private:
 #ifdef TRACY_ENABLE
     TracyVkCtx m_tracyCtx = nullptr;
 #endif
+
+    std::mutex m_fencePoolLock;
+    std::vector<VkFence> m_fencePool;
+    std::vector<VkFence> m_fencePending;
 
     std::shared_ptr<VlkGarbage> m_garbage;
 };

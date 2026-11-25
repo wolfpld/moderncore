@@ -495,7 +495,7 @@ void TiledImage::UploadTile( Tile& tile, uint32_t level, uint32_t x, uint32_t y 
         cmd->Begin( VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT );
         ImageSync::Barrier( *cmd, image, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, 0, 1 );
         cmd->End();
-        auto fence = std::make_shared<VlkFence>( m_device );
+        auto fence = m_device.AcquireFence();
         m_device.Submit( *cmd, QueueType::Transfer, *fence );
         m_device.GetGarbage()->Recycle( fence, std::move( cmd ) );
         return;
@@ -514,7 +514,7 @@ void TiledImage::UploadTile( Tile& tile, uint32_t level, uint32_t x, uint32_t y 
     ImageSync::Barrier( *cmdGfx, image, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, 0, 1 );
     cmdGfx->End();
 
-    auto fenceGfx = std::make_shared<VlkFence>( m_device );
+    auto fenceGfx = m_device.AcquireFence();
     m_device.Submit( *cmdGfx, QueueType::Graphic, *fenceGfx, *semTx, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_NULL_HANDLE, VK_PIPELINE_STAGE_2_NONE );
     m_device.GetGarbage()->Recycle( fenceGfx, { std::move( cmdGfx ), std::move( cmdTx ), std::move( semTx ) } );
 }

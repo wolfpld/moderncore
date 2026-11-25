@@ -1,7 +1,8 @@
+#include "VlkDevice.hpp"
 #include "VlkError.hpp"
 #include "VlkFence.hpp"
 
-VlkFence::VlkFence( VkDevice device, VkFenceCreateFlags flags )
+VlkFence::VlkFence( VlkDevice& device, VkFenceCreateFlags flags )
     : m_device( device )
 {
     const VkFenceCreateInfo createInfo = {
@@ -11,9 +12,15 @@ VlkFence::VlkFence( VkDevice device, VkFenceCreateFlags flags )
     VkVerify( vkCreateFence( device, &createInfo, nullptr, &m_fence ) );
 }
 
+VlkFence::VlkFence( VlkDevice& device, VkFence fence )
+    : m_device( device )
+    , m_fence( fence )
+{
+}
+
 VlkFence::~VlkFence()
 {
-    vkDestroyFence( m_device, m_fence, nullptr );
+    m_device.RetireFence( m_fence );
 }
 
 VkResult VlkFence::Wait( uint64_t timeout )

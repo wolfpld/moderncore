@@ -10,11 +10,14 @@
 #include "VlkCommandPool.hpp"
 #include "VlkDevice.hpp"
 #include "VlkError.hpp"
+#include "VlkFence.hpp"
 #include "VlkGarbage.hpp"
 #include "VlkInstance.hpp"
 #include "VlkPhysicalDevice.hpp"
 #include "vulkan/VlkStagingRing.hpp"
 #include "vulkan/ext/Tracy.hpp"
+
+constexpr size_t maxPooledFences = 64;
 
 VlkDevice::VlkDevice( VlkInstance& instance, std::shared_ptr<VlkPhysicalDevice> physDev, int flags, VkSurfaceKHR presentSurface )
     : m_physDev( std::move( physDev ) )
@@ -508,6 +511,12 @@ VlkDevice::~VlkDevice()
 #endif
 
     for( auto& pool : m_commandPool ) pool.reset();
+    std::lock_guard lock( m_fencePoolLock );
+    if( !m_fencePending.empty() ) vkWaitForFences( m_device, (uint32_t)m_fencePending.size(), m_fencePending.data(), VK_TRUE, UINT64_MAX );
+    for( VkFence fence : m_fencePending ) vkDestroyFence( m_device, fence, nullptr );
+    m_fencePending.clear();
+    for( VkFence fence : m_fencePool ) vkDestroyFence( m_device, fence, nullptr );
+    m_fencePool.clear();
     vmaDestroyAllocator( m_allocator );
     vkDestroyDevice( m_device, nullptr );
 }
@@ -517,6 +526,72 @@ VlkStagingRing& VlkDevice::GetStagingRing()
     std::lock_guard lock( m_stagingRingLock );
     if( !m_stagingRing ) m_stagingRing = std::make_unique<VlkStagingRing>( *this );
     return *m_stagingRing;
+}
+
+std::shared_ptr<VlkFence> VlkDevice::AcquireFence()
+{
+    VkFence pooled = VK_NULL_HANDLE;
+    {
+        std::lock_guard lock( m_fencePoolLock );
+        std::vector<VkFence> keep;
+        for( VkFence pending : m_fencePending )
+        {
+            const VkResult status = vkGetFenceStatus( m_device, pending );
+            if( status == VK_NOT_READY )
+            {
+                keep.push_back( pending );
+            }
+            else if( status == VK_SUCCESS && vkResetFences( m_device, 1, &pending ) == VK_SUCCESS )
+            {
+                if( m_fencePool.size() < maxPooledFences )
+                {
+                    m_fencePool.push_back( pending );
+                }
+                else
+                {
+                    vkDestroyFence( m_device, pending, nullptr );
+                }
+            }
+            else
+            {
+                vkDestroyFence( m_device, pending, nullptr );
+            }
+        }
+        m_fencePending = std::move( keep );
+        if( !m_fencePool.empty() )
+        {
+            pooled = m_fencePool.back();
+            m_fencePool.pop_back();
+        }
+    }
+    if( pooled != VK_NULL_HANDLE ) return std::shared_ptr<VlkFence>( new VlkFence( *this, pooled ) );
+    return std::make_shared<VlkFence>( *this );
+}
+
+void VlkDevice::RetireFence( VkFence fence )
+{
+    const VkResult status = vkGetFenceStatus( m_device, fence );
+    if( status == VK_NOT_READY )
+    {
+        std::lock_guard lock( m_fencePoolLock );
+        m_fencePending.push_back( fence );
+    }
+    else if( status == VK_SUCCESS && vkResetFences( m_device, 1, &fence ) == VK_SUCCESS )
+    {
+        std::lock_guard lock( m_fencePoolLock );
+        if( m_fencePool.size() < maxPooledFences )
+        {
+            m_fencePool.push_back( fence );
+        }
+        else
+        {
+            vkDestroyFence( m_device, fence, nullptr );
+        }
+    }
+    else
+    {
+        vkDestroyFence( m_device, fence, nullptr );
+    }
 }
 
 void VlkDevice::Submit( const VlkCommandBuffer& cmdbuf, VkFence fence )

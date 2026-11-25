@@ -59,6 +59,8 @@ public:
 
     [[nodiscard]] bool UseHostImageCopy() const { return m_hostImageCopy; }
 
+    [[nodiscard]] VkDeviceSize HostPointerImportAlignment() const { return m_hostImportAlignment; }
+
     [[nodiscard]] VlkStagingRing& GetStagingRing();
 
     operator VkDevice() const { return m_device; }
@@ -84,6 +86,7 @@ private:
     std::array<std::shared_ptr<std::mutex>, 4> m_queueLock;
 
     bool m_hostImageCopy;
+    VkDeviceSize m_hostImportAlignment = 0;
     std::mutex m_stagingRingLock;
     std::unique_ptr<VlkStagingRing> m_stagingRing;
 

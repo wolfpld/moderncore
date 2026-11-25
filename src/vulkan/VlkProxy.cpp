@@ -4,9 +4,12 @@
 PFN_vkGetSemaphoreFdKHR GetSemaphoreFdKHR;
 PFN_vkImportSemaphoreFdKHR ImportSemaphoreFdKHR;
 PFN_vkGetMemoryFdPropertiesKHR GetMemoryFdPropertiesKHR;
+PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT;
 
 VkResult LoadVulkanExtensions( VlkInstance& instance )
 {
+    GetMemoryHostPointerPropertiesEXT = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetInstanceProcAddr( instance, "vkGetMemoryHostPointerPropertiesEXT" );
+
     if( instance.Type() == VlkInstanceType::Drm )
     {
         GetSemaphoreFdKHR = (PFN_vkGetSemaphoreFdKHR)vkGetInstanceProcAddr( instance, "vkGetSemaphoreFdKHR" );

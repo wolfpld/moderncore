@@ -302,6 +302,11 @@ VlkDevice::VlkDevice( VlkInstance& instance, std::shared_ptr<VlkPhysicalDevice> 
         deviceExtensions.emplace_back( VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME );
     }
 
+    if( m_physDev->HasExternalMemoryHost() )
+    {
+        deviceExtensions.emplace_back( VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME );
+    }
+
     const auto& txInfo = m_queueInfo[(int)QueueType::Transfer];
     m_hostImageCopy = m_physDev->HasHostImageCopy() && ( txInfo.shareCompute || txInfo.shareGraphic );
 
@@ -356,6 +361,23 @@ VlkDevice::VlkDevice( VlkInstance& instance, std::shared_ptr<VlkPhysicalDevice> 
     };
     auto res = vkCreateDevice( *m_physDev, &devInfo, nullptr, &m_device );
     if( res != VK_SUCCESS ) throw DeviceException( std::format( "Failed to create logical device ({}).", string_VkResult( res ) ) );
+
+    if( m_physDev->HasExternalMemoryHost() )
+    {
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProps = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT
+        };
+        VkPhysicalDeviceProperties2 props2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &hostProps
+        };
+        vkGetPhysicalDeviceProperties2( *m_physDev, &props2 );
+        if( hostProps.minImportedHostPointerAlignment != 0 &&
+            ( hostProps.minImportedHostPointerAlignment & ( hostProps.minImportedHostPointerAlignment - 1 ) ) == 0 )
+        {
+            m_hostImportAlignment = hostProps.minImportedHostPointerAlignment;
+        }
+    }
 
     if( instance.Type() == VlkInstanceType::Drm )
     {

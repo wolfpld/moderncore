@@ -84,6 +84,11 @@ bool VlkPhysicalDevice::HasHostImageCopy() const
     return m_features14.hostImageCopy == VK_TRUE;
 }
 
+bool VlkPhysicalDevice::HasExternalMemoryHost() const
+{
+    return IsExtensionAvailable( VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME );
+}
+
 bool VlkPhysicalDevice::HasHostImageCopyStorage( VkFormat storageFormat, VkFormat viewFormat ) const
 {
     const VkImageFormatListCreateInfo viewList = {

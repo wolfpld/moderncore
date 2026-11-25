@@ -40,8 +40,8 @@
 #include "vulkan/VlkInstance.hpp"
 #include "vulkan/VlkPhysicalDevice.hpp"
 #include "vulkan/ext/DeviceInfo.hpp"
+#include "vulkan/ext/ImageModel.hpp"
 #include "vulkan/ext/PhysDevSel.hpp"
-#include "vulkan/ext/Texture.hpp"
 #include "vulkan/ext/Tracy.hpp"
 #include "wayland/WaylandCursor.hpp"
 #include "wayland/WaylandDisplay.hpp"
@@ -332,6 +332,7 @@ bool Viewport::Render()
     m_render = false;
 
     FrameMark;
+    m_view->PrepareRender( m_window->GetSize() );
     auto& cmdbuf = m_window->BeginFrame();
 
     const VkRenderingAttachmentInfo attachmentInfo = {
@@ -491,7 +492,7 @@ void Viewport::Drop( int fd, const char* mime )
     m_loadOrigin.clear();
 }
 
-static void SaveImage( const char* path, ImageType type, const std::shared_ptr<Texture>& tex, VlkDevice& device, TaskDispatch* td )
+static void SaveImage( const char* path, ImageType type, const std::shared_ptr<ImageModel>& tex, VlkDevice& device, TaskDispatch* td )
 {
     const auto format = tex->Format();
 
@@ -557,7 +558,7 @@ void Viewport::KeyDown( uint32_t key, int mods )
     {
         if( !m_nfdInit ) return;
 
-        auto tex = m_view->GetTexture();
+        auto tex = m_view->GetImage();
         if( !tex ) return;
 
         std::vector<nfdu8filteritem_t> filters = {
@@ -965,7 +966,7 @@ void Viewport::CancelClipboard()
 
 bool Viewport::CopyToClipboard()
 {
-    m_clipboard = m_view->GetTexture();
+    m_clipboard = m_view->GetImage();
     if( !m_clipboard ) return false;
     m_view->lock();
     m_clipboardClip = m_selection->GetSelection();

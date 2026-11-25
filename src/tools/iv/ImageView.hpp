@@ -10,10 +10,12 @@
 class Bitmap;
 class BitmapHdr;
 class GarbageChute;
+class ImageModel;
 class MipGen;
 class Selection;
 class TaskDispatch;
 class Texture;
+class TiledImage;
 class VlkBuffer;
 class VlkCommandBuffer;
 class VlkDescriptorSetLayout;
@@ -40,12 +42,14 @@ public:
     ~ImageView();
 
     void Render( VlkCommandBuffer& cmdbuf, const VkExtent2D& extent );
+    void PrepareRender( const VkExtent2D& extent );
     void Resize( const VkExtent2D& extent );
 
-    std::shared_ptr<Texture> SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap );      // call with no lock
-    std::shared_ptr<Texture> SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap );   // call with no lock
+    std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap );      // call with no lock
+    std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap );   // call with no lock
     void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap );               // call with no lock
-    std::shared_ptr<Texture> GetTexture();
+    std::shared_ptr<ImageModel> GetImage();
+    [[nodiscard]] VkFormat RenderFormat() { std::lock_guard lock( m_lock ); return m_renderFormat; }
 
     void SetScale( float scale, const VkExtent2D& extent );
     void FormatChange( VkFormat format );
@@ -57,7 +61,7 @@ public:
     void Pan( const Vector2<float>& delta );
     void Zoom( const Vector2<float>& focus, float factor );
 
-    [[nodiscard]] bool HasBitmap() const { return m_texture != nullptr; };
+    [[nodiscard]] bool HasBitmap() const { return m_texture != nullptr || m_tiled != nullptr; };
     [[nodiscard]] const VkExtent2D& GetBitmapExtent() const { return m_bitmapExtent; }
     [[nodiscard]] float GetImgScale() const { return m_imgScale; }
     [[nodiscard]] const Vector2<float>& GetImgOrigin() const { return m_imgOrigin; }
@@ -78,6 +82,9 @@ private:
     GarbageChute& m_garbage;
     std::shared_ptr<VlkDevice> m_device;
     std::unique_ptr<MipGen> m_mipGen;
+    uint64_t m_tileBudget;
+    bool m_forceTiled;
+    VkFormat m_renderFormat;
 
     std::shared_ptr<VlkShader> m_shaderMin[2];
     std::shared_ptr<VlkShader> m_shaderExact[2];
@@ -90,6 +97,7 @@ private:
     std::shared_ptr<VlkBuffer> m_vertexBuffer;
     std::shared_ptr<VlkBuffer> m_indexBuffer;
     std::shared_ptr<Texture> m_texture;
+    std::shared_ptr<TiledImage> m_tiled;
     std::shared_ptr<VlkSampler> m_samplerLinear;
     std::shared_ptr<VlkSampler> m_samplerNearest;
 

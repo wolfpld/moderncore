@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string.h>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include "vulkan/ext/GarbageChute.hpp"
 #include "vulkan/ext/MipGen.hpp"
 #include "vulkan/ext/Texture.hpp"
+#include "TiledImage.hpp"
 #include "vulkan/ext/Tracy.hpp"
 
 #include "shader/NearestFrag.hpp"
@@ -44,10 +46,30 @@ struct PushConstant
     float div;
 };
 
+static bool ForceTiled()
+{
+    const char* env = getenv( "IV_FORCE_TILED" );
+    return env != nullptr && strcmp( env, "0" ) != 0;
+}
+
+static uint64_t TileBudget()
+{
+    constexpr uint64_t defaultBudget = 2ull << 30;
+    const char* env = getenv( "IV_TILE_BUDGET" );
+    if( !env ) return defaultBudget;
+    char* end = nullptr;
+    const long long mib = strtoll( env, &end, 10 );
+    if( end == env || *end != '\0' || mib < 0 ) return defaultBudget;
+    return uint64_t( std::min( mib, ( 1LL << 44 ) - 1 ) ) << 20;
+}
+
 ImageView::ImageView( GarbageChute& garbage, std::shared_ptr<VlkDevice> device, VkFormat format, const VkExtent2D& extent, float scale, Selection& selection )
     : m_garbage( garbage )
     , m_device( std::move( device ) )
     , m_mipGen( std::make_unique<MipGen>( *m_device ) )
+    , m_tileBudget( TileBudget() )
+    , m_forceTiled( ForceTiled() )
+    , m_renderFormat( format )
     , m_extent( extent )
     , m_filteredNearest( false )
     , m_selection( selection )
@@ -63,7 +85,7 @@ ImageView::ImageView( GarbageChute& garbage, std::shared_ptr<VlkDevice> device, 
         .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        .mipLodBias = -1.f,
+        .mipLodBias = TiledImage::lodBias,
         .maxLod = VK_LOD_CLAMP_NONE
     };
     m_samplerLinear = std::make_unique<VlkSampler>( *m_device, samplerInfo );
@@ -196,6 +218,7 @@ ImageView::~ImageView()
         std::move( m_vertexBuffer ),
         std::move( m_indexBuffer ),
         std::move( m_texture ),
+        std::move( m_tiled ),
         std::move( m_samplerLinear ),
         std::move( m_samplerNearest ),
     } );
@@ -203,7 +226,13 @@ ImageView::~ImageView()
 
 void ImageView::Render( VlkCommandBuffer& cmdbuf, const VkExtent2D& extent )
 {
-    CheckPanic( m_texture, "No texture" );
+    CheckPanic( m_texture || m_tiled, "No texture" );
+
+    if( m_tiled )
+    {
+        m_tiled->Render( cmdbuf, extent, m_imgOrigin, m_imgScale, m_div, m_filteredNearest, *m_samplerLinear, *m_samplerNearest );
+        return;
+    }
 
     const VkViewport viewport = {
         .width = float( extent.width ),
@@ -248,6 +277,11 @@ void ImageView::Render( VlkCommandBuffer& cmdbuf, const VkExtent2D& extent )
     vkCmdDrawIndexed( cmdbuf, 6, 1, 0, 0, 0 );
 }
 
+void ImageView::PrepareRender( const VkExtent2D& extent )
+{
+    if( m_tiled ) m_tiled->Prepare( m_imgOrigin, m_imgScale, extent );
+}
+
 void ImageView::Resize( const VkExtent2D& extent )
 {
     const auto dx = int32_t( extent.width - m_extent.width );
@@ -272,7 +306,7 @@ void ImageView::Resize( const VkExtent2D& extent )
     UpdateVertexBuffer();
 }
 
-std::shared_ptr<Texture> ImageView::SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap )
+std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap )
 {
     if( newBitmap ) m_selection.AbortDrag();
 
@@ -283,6 +317,29 @@ std::shared_ptr<Texture> ImageView::SetBitmap( const std::shared_ptr<Bitmap>& bi
         return {};
     }
 
+    const uint32_t maxDim = m_device->GetPhysicalDevice()->Properties().limits.maxImageDimension2D;
+    if( m_forceTiled || std::max( bitmap->Width(), bitmap->Height() ) > maxDim )
+    {
+        const VkFormat buildFormat = RenderFormat();
+        auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, SdrFormat, m_tileBudget, buildFormat, &td );
+
+        std::lock_guard lock( m_lock );
+        Cleanup();
+        m_tiled = std::move( tiled );
+        if( m_renderFormat != buildFormat ) m_tiled->FormatChange( m_renderFormat );
+        if( newBitmap )
+        {
+            m_bitmapExtent = { bitmap->Width(), bitmap->Height() };
+            FitToExtent( m_extent );
+        }
+        else
+        {
+            CheckPanic( m_bitmapExtent.width == bitmap->Width() && m_bitmapExtent.height == bitmap->Height(), "Bitmap size changed, but newBitmap is false" );
+            UpdateVertexBuffer();
+        }
+        return m_tiled;
+    }
+
     std::vector<std::shared_ptr<VlkFence>> texFences;
     auto texture = std::make_shared<Texture>( *m_device, *bitmap, SdrFormat, true, texFences, &td, m_mipGen.get() );
     for( auto& fence : texFences ) fence->Wait();
@@ -291,7 +348,7 @@ std::shared_ptr<Texture> ImageView::SetBitmap( const std::shared_ptr<Bitmap>& bi
     return texture;
 }
 
-std::shared_ptr<Texture> ImageView::SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap )
+std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap )
 {
     if( newBitmap ) m_selection.AbortDrag();
 
@@ -300,6 +357,29 @@ std::shared_ptr<Texture> ImageView::SetBitmap( const std::shared_ptr<BitmapHdr>&
         std::lock_guard lock( m_lock );
         Cleanup();
         return {};
+    }
+
+    const uint32_t maxDim = m_device->GetPhysicalDevice()->Properties().limits.maxImageDimension2D;
+    if( m_forceTiled || std::max( bitmap->Width(), bitmap->Height() ) > maxDim )
+    {
+        const VkFormat buildFormat = RenderFormat();
+        auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, HdrFormat, m_tileBudget, buildFormat, &td );
+
+        std::lock_guard lock( m_lock );
+        Cleanup();
+        m_tiled = std::move( tiled );
+        if( m_renderFormat != buildFormat ) m_tiled->FormatChange( m_renderFormat );
+        if( newBitmap )
+        {
+            m_bitmapExtent = { bitmap->Width(), bitmap->Height() };
+            FitToExtent( m_extent );
+        }
+        else
+        {
+            CheckPanic( m_bitmapExtent.width == bitmap->Width() && m_bitmapExtent.height == bitmap->Height(), "Bitmap size changed, but newBitmap is false" );
+            UpdateVertexBuffer();
+        }
+        return m_tiled;
     }
 
     std::vector<std::shared_ptr<VlkFence>> texFences;
@@ -330,9 +410,10 @@ void ImageView::SetTexture( std::shared_ptr<Texture> texture, uint32_t width, ui
     }
 }
 
-std::shared_ptr<Texture> ImageView::GetTexture()
+std::shared_ptr<ImageModel> ImageView::GetImage()
 {
     std::lock_guard lock( m_lock );
+    if( m_tiled ) return m_tiled;
     return m_texture;
 }
 
@@ -352,12 +433,14 @@ void ImageView::SetScale( float scale, const VkExtent2D& extent )
 
 void ImageView::FormatChange( VkFormat format )
 {
+    m_renderFormat = format;
     m_garbage.Recycle( {
         std::move( m_pipelineMin ),
         std::move( m_pipelineExact ),
         std::move( m_pipelineNearest )
     } );
     CreatePipeline( format );
+    if( m_tiled ) m_tiled->FormatChange( format );
 }
 
 void ImageView::FitToExtent( const VkExtent2D& extent )
@@ -562,13 +645,11 @@ void ImageView::CreatePipeline( VkFormat format )
 
 void ImageView::Cleanup()
 {
-    if( m_texture )
-    {
-        m_garbage.Recycle( {
-            std::move( m_texture ),
-            std::move( m_vertexBuffer ),
-        } );
-    }
+    std::vector<std::shared_ptr<VlkBase>> dead;
+    if( m_texture ) dead.push_back( std::move( m_texture ) );
+    if( m_tiled ) dead.push_back( std::move( m_tiled ) );
+    if( m_vertexBuffer ) dead.push_back( std::move( m_vertexBuffer ) );
+    if( !dead.empty() ) m_garbage.Recycle( std::move( dead ) );
 }
 
 std::array<ImageView::Vertex, 4> ImageView::SetupVertexBuffer() const

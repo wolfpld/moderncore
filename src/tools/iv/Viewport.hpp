@@ -17,7 +17,7 @@ class DataBuffer;
 class ImageView;
 class Selection;
 class TaskDispatch;
-class Texture;
+class ImageModel;
 class VlkDevice;
 class VlkInstance;
 class WaylandDisplay;
@@ -97,7 +97,7 @@ private:
     std::shared_ptr<ImageProvider> m_provider;
     std::shared_ptr<ImageView> m_view;
 
-    std::shared_ptr<Texture> m_clipboard;
+    std::shared_ptr<ImageModel> m_clipboard;
     std::string m_clipboardOrigin;
     VkRect2D m_clipboardClip;
 

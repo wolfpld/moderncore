@@ -476,7 +476,16 @@ void Texture::FinishUpload( VlkDevice& device, uint32_t mipLevels, std::vector<s
     cmdTx->End();
 
     auto fenceTrn = std::make_shared<VlkFence>( device );
-    device.Submit( *cmdTx, *fenceTrn );
+    std::shared_ptr<VlkSemaphore> semTx;
+    if( !shareQueue )
+    {
+        semTx = std::make_shared<VlkSemaphore>( device );
+        device.Submit( *cmdTx, QueueType::Transfer, *fenceTrn, VK_NULL_HANDLE, VK_PIPELINE_STAGE_2_NONE, *semTx, VK_PIPELINE_STAGE_2_TRANSFER_BIT );
+    }
+    else
+    {
+        device.Submit( *cmdTx, *fenceTrn );
+    }
     device.GetGarbage()->Recycle( fenceTrn, {
         std::move( cmdTx ),
         m_image
@@ -491,9 +500,10 @@ void Texture::FinishUpload( VlkDevice& device, uint32_t mipLevels, std::vector<s
         cmdGfx->End();
 
         auto fenceGfx = std::make_shared<VlkFence>( device );
-        device.Submit( *cmdGfx, *fenceGfx );
+        device.Submit( *cmdGfx, QueueType::Graphic, *fenceGfx, *semTx, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_NULL_HANDLE, VK_PIPELINE_STAGE_2_NONE );
         device.GetGarbage()->Recycle( fenceGfx, {
             std::move( cmdGfx ),
+            std::move( semTx ),
             m_image
         } );
         fencesOut.emplace_back( std::move( fenceGfx ) );
@@ -517,14 +527,22 @@ void Texture::FinishUploadGpu( VlkDevice& device, MipGen& mipGen, uint32_t mipLe
         cmdTx->Begin( VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT );
         {
             ZoneVk( device, *cmdTx, "Texture mipgen start", true );
-            ImageSync::Barrier( *cmdTx, *m_image,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                txToComp ? 0 : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                txToComp ? 0 : VK_ACCESS_2_SHADER_READ_BIT,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                txToComp ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
-                txToComp ? uint32_t( txQueue ) : VK_QUEUE_FAMILY_IGNORED,
-                txToComp ? uint32_t( compQueue ) : VK_QUEUE_FAMILY_IGNORED, 0, 1 );
+            if( txToComp )
+            {
+                ImageSync::Barrier( *cmdTx, *m_image,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    0, 0,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    uint32_t( txQueue ), uint32_t( compQueue ), 0, 1 );
+            }
+            else
+            {
+                ImageSync::Barrier( *cmdTx, *m_image,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                    VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, 0, 1 );
+            }
         }
         cmdTx->End();
 
@@ -542,14 +560,6 @@ void Texture::FinishUploadGpu( VlkDevice& device, MipGen& mipGen, uint32_t mipLe
     cmdMip->Begin( VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT );
     std::vector<std::shared_ptr<VlkBase>> chainViews;
     {
-        if( hostCopied )
-        {
-            ImageSync::Barrier( *cmdMip, *m_image,
-                VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, 0, 1 );
-        }
         ZoneVk( device, *cmdMip, "Texture mipgen", true );
         mipGen.GenerateChain( *cmdMip, *m_image, m_format, m_width, m_height, mipLevels,
             ( !hostCopied && txToComp ) ? uint32_t( txQueue ) : uint32_t( VK_QUEUE_FAMILY_IGNORED ),
@@ -623,14 +633,14 @@ void Texture::ReadBarrierTx( VkCommandBuffer cmdbuf, uint32_t mipLevels, uint32_
     ImageSync::Barrier( cmdbuf, *m_image,
         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         0, 0,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         trnQueue, gfxQueue, 0, mipLevels );
 }
 
 void Texture::ReadBarrierGfx( VkCommandBuffer cmdbuf, uint32_t mipLevels, uint32_t trnQueue, uint32_t gfxQueue )
 {
     ImageSync::Barrier( cmdbuf, *m_image,
-        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
         trnQueue, gfxQueue, 0, mipLevels );

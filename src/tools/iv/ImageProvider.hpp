@@ -37,6 +37,7 @@ public:
         std::string origin;
         Flags flags;
         struct timespec mtime;
+        uint64_t generation = 0;
     };
 
     using Callback = void (*)(void *, int64_t, Result, ReturnData);
@@ -46,6 +47,9 @@ public:
 
     int64_t LoadImage( const char* path, bool hdr, Callback callback, void* userData, Flags flags = {} );
     int64_t LoadImage( int fd, bool hdr, Callback callback, void* userData, const char* origin, Flags flags = {} );
+
+    int64_t UpdateBitmap( std::shared_ptr<Bitmap> bitmap, uint64_t generation, Callback callback, void* userData );
+    int64_t UpdateBitmap( std::shared_ptr<BitmapHdr> bitmap, uint64_t generation, Callback callback, void* userData );
 
     void Cancel( int64_t id );
     void CancelAll();

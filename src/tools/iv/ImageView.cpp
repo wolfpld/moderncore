@@ -306,8 +306,13 @@ void ImageView::Resize( const VkExtent2D& extent )
     UpdateVertexBuffer();
 }
 
-std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap )
+std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration )
 {
+    if( expectedGeneration != anyGeneration && expectedGeneration != ModelGeneration() )
+    {
+        mclog( LogLevel::Debug, "Stale image update dropped (model changed since selection)" );
+        return {};
+    }
     if( newBitmap ) m_selection.AbortDrag();
 
     if( !bitmap )
@@ -324,6 +329,11 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>&
         auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, SdrFormat, m_tileBudget, buildFormat, &td );
 
         std::lock_guard lock( m_lock );
+        if( expectedGeneration != anyGeneration && expectedGeneration != m_generation )
+        {
+            mclog( LogLevel::Debug, "Stale image update dropped (model changed during rebuild)" );
+            return {};
+        }
         Cleanup();
         m_tiled = std::move( tiled );
         if( m_renderFormat != buildFormat ) m_tiled->FormatChange( m_renderFormat );
@@ -348,8 +358,13 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>&
     return texture;
 }
 
-std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap )
+std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration )
 {
+    if( expectedGeneration != anyGeneration && expectedGeneration != ModelGeneration() )
+    {
+        mclog( LogLevel::Debug, "Stale image update dropped (model changed since selection)" );
+        return {};
+    }
     if( newBitmap ) m_selection.AbortDrag();
 
     if( !bitmap )
@@ -366,6 +381,11 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHd
         auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, HdrFormat, m_tileBudget, buildFormat, &td );
 
         std::lock_guard lock( m_lock );
+        if( expectedGeneration != anyGeneration && expectedGeneration != m_generation )
+        {
+            mclog( LogLevel::Debug, "Stale image update dropped (model changed during rebuild)" );
+            return {};
+        }
         Cleanup();
         m_tiled = std::move( tiled );
         if( m_renderFormat != buildFormat ) m_tiled->FormatChange( m_renderFormat );
@@ -415,6 +435,12 @@ std::shared_ptr<ImageModel> ImageView::GetImage()
     std::lock_guard lock( m_lock );
     if( m_tiled ) return m_tiled;
     return m_texture;
+}
+
+std::pair<std::shared_ptr<ImageModel>, uint64_t> ImageView::SnapshotModel()
+{
+    std::lock_guard lock( m_lock );
+    return { m_tiled ? std::shared_ptr<ImageModel>( m_tiled ) : m_texture, m_generation };
 }
 
 void ImageView::SetScale( float scale, const VkExtent2D& extent )
@@ -645,6 +671,7 @@ void ImageView::CreatePipeline( VkFormat format )
 
 void ImageView::Cleanup()
 {
+    m_generation++;
     std::vector<std::shared_ptr<VlkBase>> dead;
     if( m_texture ) dead.push_back( std::move( m_texture ) );
     if( m_tiled ) dead.push_back( std::move( m_tiled ) );

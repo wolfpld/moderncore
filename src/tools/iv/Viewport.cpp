@@ -964,9 +964,9 @@ void Viewport::CancelClipboard()
     m_clipboardOrigin.clear();
 }
 
-bool Viewport::CopyToClipboard()
+bool Viewport::CopyToClipboard( std::shared_ptr<ImageModel> image )
 {
-    m_clipboard = m_view->GetImage();
+    m_clipboard = image ? std::move( image ) : m_view->GetImage();
     if( !m_clipboard ) return false;
     m_view->lock();
     m_clipboardClip = m_selection->GetSelection();
@@ -999,26 +999,61 @@ bool Viewport::CopyToClipboard()
 
 void Viewport::CutSelection()
 {
-    if( !CopyToClipboard() ) return;
+    {
+        std::lock_guard lock( m_lock );
+        if( m_isBusy ) return;
+    }
+    auto [image, cutGeneration] = m_view->SnapshotModel();
+    if( !image ) return;
+    if( !CopyToClipboard( std::move( image ) ) ) return;
 
     const auto sel = m_clipboardClip;
 
+    std::shared_ptr<Bitmap> cutSdr;
+    std::shared_ptr<BitmapHdr> cutHdr;
     if( m_clipboard->Format() == SdrFormat )
     {
-        auto bmp = m_clipboard->ReadbackSdr( *m_device );
-        bmp->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
-        m_view->SetBitmap( bmp, *m_td, false );
+        cutSdr = m_clipboard->ReadbackSdr( *m_device );
+        cutSdr->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
     }
     else
     {
         auto half = m_clipboard->ReadbackHdr( *m_device );
         half->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
-        auto hdr = std::make_shared<BitmapHdr>( *half );
-        m_view->SetBitmap( hdr, *m_td, false );
+        cutHdr = std::make_shared<BitmapHdr>( *half );
     }
 
     std::lock_guard lock( m_lock );
+    if( m_isBusy ) return;
+    m_currentJob = cutSdr ? m_provider->UpdateBitmap( std::move( cutSdr ), cutGeneration, Method( CutHandler ), this ) : m_provider->UpdateBitmap( std::move( cutHdr ), cutGeneration, Method( CutHandler ), this );
+    SetBusy();
     WantRender();
+}
+
+void Viewport::CutHandler( int64_t id, ImageProvider::Result result, const ImageProvider::ReturnData& data )
+{
+    ZoneScoped;
+    if( result == ImageProvider::Result::Success )
+    {
+        if( data.bitmap )
+        {
+            m_view->SetBitmap( data.bitmap, *m_td, false, data.generation );
+        }
+        else if( data.bitmapHdr )
+        {
+            m_view->SetBitmap( data.bitmapHdr, *m_td, false, data.generation );
+        }
+    }
+
+    m_lock.lock();
+    if( m_currentJob == id )
+    {
+        m_currentJob = -1;
+        m_isBusy = false;
+        m_window->SetCursor( WaylandCursor::Default );
+        WantRender();
+    }
+    m_lock.unlock();
 }
 
 void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const ImageProvider::ReturnData& data )

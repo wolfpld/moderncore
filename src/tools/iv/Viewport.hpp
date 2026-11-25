@@ -69,10 +69,11 @@ private:
     bool SendClipboard( const char* mimeType, int32_t fd );
     void CancelClipboard();
 
-    bool CopyToClipboard();
+    bool CopyToClipboard( std::shared_ptr<ImageModel> image = nullptr );
     void CutSelection();
 
     void ImageHandler( int64_t id, ImageProvider::Result result, const ImageProvider::ReturnData& data );
+    void CutHandler( int64_t id, ImageProvider::Result result, const ImageProvider::ReturnData& data );
 
     void PasteClipboard();
     [[nodiscard]] std::vector<std::string> ProcessUriList( std::string uriList );

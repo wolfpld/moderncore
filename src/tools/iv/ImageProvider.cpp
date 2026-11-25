@@ -19,6 +19,9 @@ struct ImageProvider::Job
     Callback callback;
     void* userData;
     Flags flags;
+    std::shared_ptr<Bitmap> prepared;
+    std::shared_ptr<BitmapHdr> preparedHdr;
+    uint64_t generation = 0;
 };
 
 ImageProvider::ImageProvider( TaskDispatch& td )
@@ -76,6 +79,46 @@ int64_t ImageProvider::LoadImage( int fd, bool hdr, Callback callback, void* use
     return id;
 }
 
+int64_t ImageProvider::UpdateBitmap( std::shared_ptr<Bitmap> bitmap, uint64_t generation, Callback callback, void* userData )
+{
+    ZoneScoped;
+    const auto id = m_nextId++;
+    std::lock_guard lock( m_lock );
+    m_jobs.emplace_back( Job {
+        .id = id,
+        .path = {},
+        .fd = -1,
+        .hdr = false,
+        .callback = callback,
+        .userData = userData,
+        .flags = {},
+        .prepared = std::move( bitmap ),
+        .generation = generation
+    } );
+    m_cv.notify_one();
+    return id;
+}
+
+int64_t ImageProvider::UpdateBitmap( std::shared_ptr<BitmapHdr> bitmap, uint64_t generation, Callback callback, void* userData )
+{
+    ZoneScoped;
+    const auto id = m_nextId++;
+    std::lock_guard lock( m_lock );
+    m_jobs.emplace_back( Job {
+        .id = id,
+        .path = {},
+        .fd = -1,
+        .hdr = true,
+        .callback = callback,
+        .userData = userData,
+        .flags = {},
+        .preparedHdr = std::move( bitmap ),
+        .generation = generation
+    } );
+    m_cv.notify_one();
+    return id;
+}
+
 void ImageProvider::Cancel( int64_t id )
 {
     ZoneScoped;
@@ -127,6 +170,29 @@ void ImageProvider::Worker()
         m_jobs.pop_back();
         m_currentJob = job.id;
         lock.unlock();
+
+        if( job.prepared || job.preparedHdr )
+        {
+            lock.lock();
+            const bool cancelled = m_currentJob == -1;
+            lock.unlock();
+            if( cancelled )
+            {
+                job.callback( job.userData, job.id, Result::Cancelled, { .flags = job.flags } );
+            }
+            else
+            {
+                job.callback( job.userData, job.id, Result::Success, {
+                    .bitmap = std::move( job.prepared ),
+                    .bitmapHdr = std::move( job.preparedHdr ),
+                    .flags = job.flags,
+                    .mtime = {},
+                    .generation = job.generation
+                } );
+            }
+            lock.lock();
+            continue;
+        }
 
         ZoneScopedN( "Image load" );
         std::unique_ptr<Bitmap> bitmap;

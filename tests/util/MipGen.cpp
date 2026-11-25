@@ -20,11 +20,10 @@ void AxisTaps( int o, int srcSize, int dstSize, std::vector<Tap>& taps )
 
     const int n = Num( srcSize, dstSize );
     const int d = Den( srcSize, dstSize );
-    const float ic = ( float( o ) + 0.5f ) * float( d ) / float( n ) - 0.5f;
-    const int base = int( std::floor( ic ) );
+    const int base = int( AxisCenter( o, srcSize, dstSize ) );
 
     float total = 0.0f;
-    for( int t = -8; t <= 8; t++ )
+    for( int t = -MIPGEN_TAP_MARGIN; t <= MIPGEN_TAP_MARGIN; t++ )
     {
         const float w = TapWeight( n, d, o, base + t, srcSize > dstSize ? 1 : 0 );
         if( w != 0.0f )
@@ -34,18 +33,21 @@ void AxisTaps( int o, int srcSize, int dstSize, std::vector<Tap>& taps )
         }
     }
 
-    const float tooSmallSum = 1.52587890625e-05f * float( n ) / float( d );
-    if( taps.empty() || ( total < tooSmallSum && total > -tooSmallSum ) )
+    const float scale = RenormScale( srcSize, dstSize, total );
+    if( scale == 0.0f )
     {
         taps = { { 0, 0.0f } };
         return;
     }
-
-    if( total < ( 1.0f - float( MIPGEN_TOO_SMALL ) ) || total > ( 1.0f + float( MIPGEN_TOO_SMALL ) ) )
+    if( scale != 1.0f )
     {
-        const float filterScale = 1.0f / total;
-        for( Tap& tap : taps ) tap.w = tap.w * filterScale;
+        for( Tap& tap : taps ) tap.w = tap.w * scale;
     }
+}
+
+float RawWeight( int o, int srcSize, int dstSize, int i )
+{
+    return TapWeight( Num( srcSize, dstSize ), Den( srcSize, dstSize ), o, i, srcSize > dstSize ? 1 : 0 );
 }
 
 void DownscaleRef( const BitmapHdr& src, uint32_t dw, uint32_t dh, std::vector<float>& dst )
@@ -217,4 +219,88 @@ TEST_CASE( "MipGen tap math parity with stbir, non-power-of-two", "[mipgen][pari
 
     RunParity( { 16383, 3, 8191, 1, FillGradient } );
     RunParity( { 16381, 5, 8190, 2, FillDeltas } );
+}
+
+TEST_CASE( "Tap weights at dimensions where naive products overflow int32", "[mipgen][overflow]" )
+{
+    auto checkAxis = []( int src, int dst )
+    {
+        const int n = Num( src, dst );
+        const int d = Den( src, dst );
+        for( int o = 0; o < dst; o += 211 )
+        {
+            const float ic = ( float( o ) + 0.5f ) * float( d ) / float( n ) - 0.5f;
+            const int base = int( std::floor( ic ) );
+            for( int t = -8; t <= 8; t++ )
+            {
+                const int i = base + t;
+                if( i < 0 || i >= src ) continue;
+                const long long exactNum = 2LL * o * d + d - 2LL * i * n - n;
+                const float exact = float( exactNum ) / float( 2LL * d );
+                INFO( "src " << src << " dst " << dst << " o " << o << " i " << i );
+                CHECK( TapX( n, d, o, i ) == exact );
+            }
+        }
+    };
+    checkAxis( 46341, 23170 );
+    checkAxis( 50001, 25000 );
+    checkAxis( 113960, 56980 );
+    checkAxis( 113961, 56980 );
+    checkAxis( 200001, 100000 );
+
+    auto checkSums = []( int src, int dst )
+    {
+        const int n = Num( src, dst );
+        const int d = Den( src, dst );
+        double refA = 0.0, refB = 0.0;
+        float sumA = 0.0f, sumB = 0.0f;
+        const int baseA = int( AxisCenter( dst / 2, src, dst ) );
+        const int baseB = int( AxisCenter( dst - 2, src, dst ) );
+        for( int i = 0; i < src; i++ )
+        {
+            if( std::abs( i - baseA ) > MIPGEN_TAP_MARGIN + 2 &&
+                std::abs( i - baseB ) > MIPGEN_TAP_MARGIN + 2 ) continue;
+            const double w = TapWeight( n, d, dst / 2, i, 1 );
+            sumA += float( w );
+            refA += w;
+            const double w2 = TapWeight( n, d, dst - 2, i, 1 );
+            sumB += float( w2 );
+            refB += w2;
+        }
+        CHECK( std::abs( sumA - float( refA ) ) < 1e-3f );
+        CHECK( std::abs( sumB - float( refB ) ) < 1e-3f );
+    };
+    checkSums( 150001, 75000 );
+    checkSums( 100001, 50000 );
+}
+
+TEST_CASE( "Halving-step tap windows fit the shared margin", "[mipgen][window]" )
+{
+    for( int src = 2; src <= 2048; src++ )
+    {
+        const int dst = std::max( 1, src / 2 );
+        for( int o = 0; o < dst; o += std::max( 1, dst / 8 ) )
+        {
+            const int base = int( AxisCenter( o, src, dst ) );
+            for( int t = -16; t <= 16; t++ )
+            {
+                if( std::abs( t ) <= MIPGEN_TAP_MARGIN ) continue;
+                const int i = base + t;
+                if( i < 0 || i >= src ) continue;
+                INFO( "src " << src << " dst " << dst << " o " << o << " t " << t );
+                CHECK( RawWeight( o, src, dst, i ) == 0.0f );
+            }
+        }
+    }
+}
+
+TEST_CASE( "SrgbEncode matches the piecewise sRGB curve", "[mipgen][srgb]" )
+{
+    CHECK( SrgbEncode( 0.0f ) == 0.0f );
+    CHECK( SrgbEncode( 1.0f ) == Catch::Approx( 1.0f ) );
+    CHECK( SrgbEncode( 0.0031308f ) == Catch::Approx( 0.0031308f * 12.92 ) );
+    for( float v : { 0.01f, 0.05f, 0.2f, 0.5f, 0.9f } )
+    {
+        CHECK( SrgbEncode( v ) == Catch::Approx( v <= 0.0031308f ? v * 12.92f : 1.055 * std::pow( double( v ), 1.0 / 2.4 ) - 0.055 ) );
+    }
 }

@@ -16,61 +16,12 @@ layout( push_constant ) uniform Push
     uint encodeSrgb;
 } push;
 
-const int maxTaps = 20;
-const int tapMargin = 8;
-
 shared int sxIdx[8][maxTaps];
 shared float sxW[8][maxTaps];
 shared int sxN[8];
 shared int syIdx[8][maxTaps];
 shared float syW[8][maxTaps];
 shared int syN[8];
-
-void AxisTaps( int o, int srcSize, int dstSize, out int idx[maxTaps], out float w[maxTaps], out int count )
-{
-    int n = Num( srcSize, dstSize );
-    int d = Den( srcSize, dstSize );
-    float ic = ( float( o ) + 0.5 ) * float( d ) / float( n ) - 0.5;
-    int base = int( floor( ic ) );
-
-    float total = 0.0;
-    count = 0;
-    for( int t = -tapMargin; t <= tapMargin; t++ )
-    {
-        int i = base + t;
-        float weight = TapWeight( n, d, o, i, srcSize > dstSize ? 1 : 0 );
-        if( weight != 0.0 )
-        {
-            idx[count] = i;
-            w[count] = weight;
-            total += weight;
-            count++;
-        }
-    }
-
-    if( count == 0 )
-    {
-        idx[0] = 0;
-        w[0] = 0.0;
-        count = 1;
-        return;
-    }
-
-    float tooSmallSum = 1.52587890625e-05 * float( n ) / float( d );
-    if( total < tooSmallSum && total > -tooSmallSum )
-    {
-        idx[0] = 0;
-        w[0] = 0.0;
-        count = 1;
-        return;
-    }
-
-    if( total < ( 1.0 - MIPGEN_TOO_SMALL ) || total > ( 1.0 + MIPGEN_TOO_SMALL ) )
-    {
-        float filterScale = 1.0 / total;
-        for( int k = 0; k < count; k++ ) w[k] = w[k] * filterScale;
-    }
-}
 
 void main()
 {

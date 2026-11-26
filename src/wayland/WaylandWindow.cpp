@@ -376,17 +376,17 @@ void WaylandWindow::Update()
 VlkCommandBuffer& WaylandWindow::BeginFrame()
 {
     m_frameIdx = ( m_frameIdx + 1 ) % m_frameData.size();
-    auto& frame = m_frameData[m_frameIdx];
-
-    frame.renderFence->Wait();
+    m_frameData[m_frameIdx].renderFence->Wait();
     for(;;)
     {
+        auto& frame = m_frameData[m_frameIdx];
         auto res = vkAcquireNextImageKHR( *m_vkDevice, *m_swapchain, UINT64_MAX, *frame.imageAvailable, VK_NULL_HANDLE, &m_imageIdx );
         if( res == VK_SUCCESS ) break;
         if( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR )
         {
             mclog( LogLevel::Warning, "Swapchain out of date or suboptimal, recreating (%s)", string_VkResult( res ) );
             CreateSwapchain( m_extent );
+            m_frameIdx %= m_frameData.size();
         }
         else
         {
@@ -394,6 +394,7 @@ VlkCommandBuffer& WaylandWindow::BeginFrame()
         }
     }
 
+    auto& frame = m_frameData[m_frameIdx];
     frame.renderFence = m_vkDevice->AcquireFence();
     frame.commandBuffer->lock();
     frame.commandBuffer->Reset();

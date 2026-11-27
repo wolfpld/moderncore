@@ -129,7 +129,7 @@ void VlkStagingRing::Level( VkImage image, uint32_t level, uint32_t width, uint3
         const uint64_t flushEnd = std::min( offset + bytes + ( ( m_atom - ( offset + bytes ) % m_atom ) % m_atom ), m_size );
         m_buffer->Flush( flushBegin, flushEnd - flushBegin );
 
-        auto fence = std::make_shared<VlkFence>( m_device );
+        auto fence = m_device.AcquireFence();
         m_device.Submit( cmdBuf, QueueType::Transfer, *fence );
         m_inFlight.emplace_back( InFlight { std::move( fence ), cmdBuf, offset, offset + bytes } );
 

@@ -246,7 +246,7 @@ static void ReadbackBuffer( VlkDevice& device, uint32_t width, uint32_t height, 
     }
     cmd->End();
 
-    auto fence = std::make_shared<VlkFence>( device );
+    auto fence = device.AcquireFence();
     device.Submit( *cmd, *fence );
     fence->Wait();
 }
@@ -475,7 +475,7 @@ void Texture::FinishUpload( VlkDevice& device, uint32_t mipLevels, std::vector<s
     }
     cmdTx->End();
 
-    auto fenceTrn = std::make_shared<VlkFence>( device );
+    auto fenceTrn = device.AcquireFence();
     std::shared_ptr<VlkSemaphore> semTx;
     if( !shareQueue )
     {
@@ -499,7 +499,7 @@ void Texture::FinishUpload( VlkDevice& device, uint32_t mipLevels, std::vector<s
         ReadBarrierGfx( *cmdGfx, mipLevels, txQueue, gfxQueue );
         cmdGfx->End();
 
-        auto fenceGfx = std::make_shared<VlkFence>( device );
+        auto fenceGfx = device.AcquireFence();
         device.Submit( *cmdGfx, QueueType::Graphic, *fenceGfx, *semTx, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_NULL_HANDLE, VK_PIPELINE_STAGE_2_NONE );
         device.GetGarbage()->Recycle( fenceGfx, {
             std::move( cmdGfx ),
@@ -546,7 +546,7 @@ void Texture::FinishUploadGpu( VlkDevice& device, MipGen& mipGen, uint32_t mipLe
         }
         cmdTx->End();
 
-        auto fenceTrn = std::make_shared<VlkFence>( device );
+        auto fenceTrn = device.AcquireFence();
         if( txToComp ) semTx = std::make_shared<VlkSemaphore>( device );
         device.Submit( *cmdTx, QueueType::Transfer, *fenceTrn,
             VK_NULL_HANDLE, VK_PIPELINE_STAGE_2_NONE,
@@ -568,7 +568,7 @@ void Texture::FinishUploadGpu( VlkDevice& device, MipGen& mipGen, uint32_t mipLe
     }
     cmdMip->End();
 
-    auto fenceMip = std::make_shared<VlkFence>( device );
+    auto fenceMip = device.AcquireFence();
     std::shared_ptr<VlkSemaphore> semMip;
     if( compToGfx ) semMip = std::make_shared<VlkSemaphore>( device );
     device.Submit( *cmdMip, QueueType::Compute, *fenceMip,
@@ -586,7 +586,7 @@ void Texture::FinishUploadGpu( VlkDevice& device, MipGen& mipGen, uint32_t mipLe
             uint32_t( compQueue ), uint32_t( gfxQueue ), 0, mipLevels );
         cmdGfx->End();
 
-        auto fenceGfx = std::make_shared<VlkFence>( device );
+        auto fenceGfx = device.AcquireFence();
         device.Submit( *cmdGfx, QueueType::Graphic, *fenceGfx,
             *semMip, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_NULL_HANDLE, VK_PIPELINE_STAGE_2_NONE );

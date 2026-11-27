@@ -286,9 +286,9 @@ PyramidBuilder::PyramidBuilder( VlkDevice& device, VkFormat format, uint32_t bpp
     for( int i = 0; i < 2; i++ )
     {
         m_slots[i].cmd = std::make_unique<VlkCommandBuffer>( *device.GetCommandPool( QueueType::Compute ) );
-        m_slots[i].fence = std::make_unique<VlkFence>( device );
         m_slots[i].done = std::make_unique<VlkSemaphore>( device );
     }
+    m_slots[0].fence = std::make_unique<VlkFence>( device );
 
     m_slots[0].cmd->Begin( VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT );
     m_slots[0].cmdStarted = true;
@@ -299,7 +299,6 @@ PyramidBuilder::PyramidBuilder( VlkDevice& device, VkFormat format, uint32_t bpp
     m_slots[0].cmd->End();
     device.Submit( *m_slots[0].cmd, *m_slots[0].fence );
     m_slots[0].fence->Wait();
-    m_slots[0].fence->Reset();
 }
 
 PyramidBuilder::~PyramidBuilder() = default;
@@ -462,7 +461,6 @@ bool PyramidBuilder::BuildChain( const uint8_t* srcPlane, uint32_t sw, uint32_t 
         if( slot.block >= 0 )
         {
             slot.fence->Wait();
-            slot.fence->Reset();
             drain( slot, blocks[size_t( slot.block )] );
         }
         fill( slot, blocks[i] );
@@ -471,6 +469,8 @@ bool PyramidBuilder::BuildChain( const uint8_t* srcPlane, uint32_t sw, uint32_t 
         slot.cmdStarted = true;
         record( slot, blocks[i] );
         slot.cmd->End();
+        if( !slot.fence ) slot.fence = std::make_unique<VlkFence>( m_device );
+        slot.fence->Reset();
         m_device.Submit( *slot.cmd, QueueType::Compute, *slot.fence,
                          m_lastDone, VkPipelineStageFlags2( VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT ),
                          *slot.done, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT );
@@ -481,7 +481,6 @@ bool PyramidBuilder::BuildChain( const uint8_t* srcPlane, uint32_t sw, uint32_t 
     {
         if( slot.block < 0 ) continue;
         slot.fence->Wait();
-        slot.fence->Reset();
         drain( slot, blocks[size_t( slot.block )] );
         slot.block = -1;
     }

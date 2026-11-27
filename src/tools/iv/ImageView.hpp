@@ -84,10 +84,11 @@ private:
     void ClampImagePosition();
     void SetImgScale( float scale );
 
+    [[nodiscard]] uint64_t TileBudget() const;
+
     GarbageChute& m_garbage;
     std::shared_ptr<VlkDevice> m_device;
     std::unique_ptr<MipGen> m_mipGen;
-    uint64_t m_tileBudget;
     bool m_forceTiled;
     VkFormat m_renderFormat;
 

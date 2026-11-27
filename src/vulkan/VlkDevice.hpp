@@ -62,6 +62,7 @@ public:
     [[nodiscard]] bool UseHostImageCopy() const { return m_hostImageCopy; }
 
     [[nodiscard]] VkDeviceSize HostPointerImportAlignment() const { return m_hostImportAlignment; }
+    [[nodiscard]] uint64_t FreeDeviceLocalBytes() const;
 
     [[nodiscard]] VlkStagingRing& GetStagingRing();
 

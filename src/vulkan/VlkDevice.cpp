@@ -1,4 +1,5 @@
 #include <array>
+#include <algorithm>
 #include <cstdlib>
 #include <format>
 #include <ranges>
@@ -526,6 +527,23 @@ VlkStagingRing& VlkDevice::GetStagingRing()
     std::lock_guard lock( m_stagingRingLock );
     if( !m_stagingRing ) m_stagingRing = std::make_unique<VlkStagingRing>( *this );
     return *m_stagingRing;
+}
+
+uint64_t VlkDevice::FreeDeviceLocalBytes() const
+{
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets = {};
+    vmaGetHeapBudgets( m_allocator, budgets.data() );
+    const auto& memProps = m_physDev->MemoryProperties();
+    uint64_t freeBytes = 0;
+    for( uint32_t i = 0; i < memProps.memoryHeapCount; i++ )
+    {
+        if( memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT )
+        {
+            const uint64_t heapFree = budgets[i].budget > budgets[i].usage ? budgets[i].budget - budgets[i].usage : 0;
+            freeBytes = std::max( freeBytes, heapFree );
+        }
+    }
+    return freeBytes;
 }
 
 std::shared_ptr<VlkFence> VlkDevice::AcquireFence()

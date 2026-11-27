@@ -10,6 +10,7 @@
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/EmbedData.hpp"
+#include "util/Logs.hpp"
 #include "vulkan/VlkBuffer.hpp"
 #include "vulkan/VlkCommandBuffer.hpp"
 #include "vulkan/VlkDescriptorSetLayout.hpp"
@@ -52,22 +53,31 @@ static bool ForceTiled()
     return env != nullptr && strcmp( env, "0" ) != 0;
 }
 
-static uint64_t TileBudget()
+uint64_t ImageView::TileBudget() const
 {
-    constexpr uint64_t defaultBudget = 2ull << 30;
+    constexpr uint64_t minBudget = 2ull << 30;
     const char* env = getenv( "IV_TILE_BUDGET" );
-    if( !env ) return defaultBudget;
-    char* end = nullptr;
-    const long long mib = strtoll( env, &end, 10 );
-    if( end == env || *end != '\0' || mib < 0 ) return defaultBudget;
-    return uint64_t( std::min( mib, ( 1LL << 44 ) - 1 ) ) << 20;
+    if( env )
+    {
+        char* end = nullptr;
+        const long long mib = strtoll( env, &end, 10 );
+        if( end != env && *end == '\0' && mib >= 0 )
+        {
+            const uint64_t budget = uint64_t( std::min( mib, ( 1LL << 44 ) - 1 ) ) << 20;
+            mclog( LogLevel::Info, "Tile budget: %zu MB (env)", size_t( budget >> 20 ) );
+            return budget;
+        }
+    }
+    const uint64_t freeBytes = m_device->FreeDeviceLocalBytes();
+    const uint64_t budget = std::max( minBudget, freeBytes / 4 );
+    mclog( LogLevel::Info, "Tile budget: %zu MB (free device-local %zu MB)", size_t( budget >> 20 ), size_t( freeBytes >> 20 ) );
+    return budget;
 }
 
 ImageView::ImageView( GarbageChute& garbage, std::shared_ptr<VlkDevice> device, VkFormat format, const VkExtent2D& extent, float scale, Selection& selection )
     : m_garbage( garbage )
     , m_device( std::move( device ) )
     , m_mipGen( std::make_unique<MipGen>( *m_device ) )
-    , m_tileBudget( TileBudget() )
     , m_forceTiled( ForceTiled() )
     , m_renderFormat( format )
     , m_extent( extent )
@@ -326,7 +336,7 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>&
     if( m_forceTiled || std::max( bitmap->Width(), bitmap->Height() ) > maxDim )
     {
         const VkFormat buildFormat = RenderFormat();
-        auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, SdrFormat, m_tileBudget, buildFormat, &td );
+        auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, SdrFormat, TileBudget(), buildFormat, &td );
 
         std::lock_guard lock( m_lock );
         if( expectedGeneration != anyGeneration && expectedGeneration != m_generation )
@@ -378,7 +388,7 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHd
     if( m_forceTiled || std::max( bitmap->Width(), bitmap->Height() ) > maxDim )
     {
         const VkFormat buildFormat = RenderFormat();
-        auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, HdrFormat, m_tileBudget, buildFormat, &td );
+        auto tiled = std::make_shared<TiledImage>( *m_device, m_garbage, bitmap, HdrFormat, TileBudget(), buildFormat, &td );
 
         std::lock_guard lock( m_lock );
         if( expectedGeneration != anyGeneration && expectedGeneration != m_generation )

@@ -231,6 +231,7 @@ std::unique_ptr<Bitmap> PngLoader::Load()
 {
     CheckPanic( m_buf, "Invalid PNG file" );
     QueryHeader();
+    m_buf->MakeReady();
 
     if( m_cicpTransfer == 16 || m_cicpTransfer == 18 )
     {
@@ -417,6 +418,7 @@ std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_buf, "Invalid PNG file" );
     QueryHeader();
+    m_buf->MakeReady();
 
     PngReadCtx ctx;
     png_uint_32 width = 0, height = 0;

@@ -91,6 +91,7 @@ bool WebpLoader::Open()
     CheckPanic( !m_buf && !m_dec, "Already opened" );
 
     m_buf = std::make_unique<FileBuffer>( m_file );
+    m_buf->MakeReady();
 
     WebPData data = {
         .bytes = (const uint8_t*)m_buf->data(),

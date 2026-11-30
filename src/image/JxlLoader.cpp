@@ -168,6 +168,7 @@ bool JxlLoader::Open()
     CheckPanic( !m_buf && !m_runner && !m_dec, "Already opened" );
 
     m_buf = std::make_unique<FileBuffer>( m_file );
+    m_buf->MakeReady();
     m_runner = JxlResizableParallelRunnerCreate( nullptr );
 
     m_dec = JxlDecoderCreate( nullptr );

@@ -11,6 +11,8 @@ public:
     [[nodiscard]] const char* data() const { return m_data; }
     [[nodiscard]] size_t size() const { return m_size; }
 
+    virtual void MakeReady() {}
+
 protected:
     DataBuffer() : m_data( nullptr ), m_size( 0 ) {}
 

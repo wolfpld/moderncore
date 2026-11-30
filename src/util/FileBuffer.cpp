@@ -78,6 +78,13 @@ FileBuffer::FileBuffer( const std::shared_ptr<FileWrapper>& file )
 {
 }
 
+void FileBuffer::MakeReady()
+{
+    if( !m_data ) return;
+    madvise( (void*)m_data, m_size, MADV_SEQUENTIAL );
+    madvise( (void*)m_data, m_size, MADV_WILLNEED );
+}
+
 FileBuffer::~FileBuffer()
 {
     if( m_data ) munmap( (void*)m_data, m_size );

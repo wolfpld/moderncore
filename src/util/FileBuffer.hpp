@@ -21,4 +21,6 @@ public:
     ~FileBuffer() override;
 
     NoCopy( FileBuffer );
+
+    void MakeReady() override;
 };

@@ -511,6 +511,7 @@ set(IV_SRC
     src/tools/iv/ImageView.cpp
     src/tools/iv/PyramidBuilder.cpp
     src/tools/iv/TiledImage.cpp
+    src/tools/iv/TilePack.cpp
     src/tools/iv/iv.cpp
     src/tools/iv/Selection.cpp
     src/tools/iv/Viewport.cpp
@@ -550,6 +551,7 @@ target_link_libraries(iv PRIVATE
     mcorewayland
     Tracy::TracyClient
     nfd::nfd
+    ${LZ4_LINK_LIBRARIES}
 )
 
 endif()
@@ -705,6 +707,31 @@ if(BUILD_TESTS)
                 PROPERTIES ENVIRONMENT "LLVM_PROFILE_FILE=${COVERAGE_DIR}/mcorewayland_tests.%p.profraw")
         else()
             catch_discover_tests(mcorewayland_tests)
+        endif()
+    endif()
+
+    # tests - iv
+    if(BUILD_IV)
+        set(IV_TESTS_SRC
+            src/tools/iv/TilePack.cpp
+            tests/iv/TilePack.cpp
+        )
+        add_executable(iv_tests ${IV_TESTS_SRC})
+        target_link_libraries(iv_tests PRIVATE
+            Catch2::Catch2WithMain
+            ${LZ4_LINK_LIBRARIES}
+        )
+        if(NOT BUILD_SHARED_LIBS)
+            target_link_libraries(iv_tests PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcoreutil>")
+        else()
+            target_link_libraries(iv_tests PRIVATE mcoreutil)
+        endif()
+
+        if(COVERAGE)
+            catch_discover_tests(iv_tests
+                PROPERTIES ENVIRONMENT "LLVM_PROFILE_FILE=${COVERAGE_DIR}/iv_tests.%p.profraw")
+        else()
+            catch_discover_tests(iv_tests)
         endif()
     endif()
 endif()

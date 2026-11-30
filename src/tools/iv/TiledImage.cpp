@@ -3,12 +3,14 @@
 #include <cmath>
 #include <limits>
 #include <cstdlib>
+#include <thread>
 #include <string.h>
 
 #include "TiledImage.hpp"
 
 #include "vulkan/ext/ImageSync.hpp"
 #include "PyramidBuilder.hpp"
+#include "TilePack.hpp"
 #include "shader/TiledFrag.hpp"
 #include "shader/TiledPqFrag.hpp"
 #include "shader/TiledVert.hpp"
@@ -16,6 +18,7 @@
 #include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/EmbedData.hpp"
+#include "util/TaskDispatch.hpp"
 #include "util/Logs.hpp"
 #include "util/Panic.hpp"
 #include "util/Vector2.hpp"
@@ -89,6 +92,7 @@ TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::sha
     CheckPanic( format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM, "Unexpected SDR tiled format" );
     BuildLevels( bitmap->Width(), bitmap->Height() );
     BuildPyramid( td );
+    InitPacking( td );
     CreatePipelines( targetFormat );
     mclog( LogLevel::Debug, "TiledImage SDR: %ux%u, %u levels", m_w[0], m_h[0], m_levels );
 }
@@ -104,12 +108,15 @@ TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::sha
     CheckPanic( format == VK_FORMAT_R16G16B16A16_SFLOAT, "Unexpected HDR tiled format" );
     BuildLevels( bitmap->Width(), bitmap->Height() );
     BuildPyramid( td );
+    InitPacking( td );
     CreatePipelines( targetFormat );
     mclog( LogLevel::Debug, "TiledImage HDR: %ux%u, %u levels", m_w[0], m_h[0], m_levels );
 }
 
 TiledImage::~TiledImage()
 {
+    while( m_packPending.load( std::memory_order_acquire ) != 0 ) std::this_thread::yield();
+
     for( auto& [key, tile] : m_tiles )
     {
         m_garbage.Recycle( { std::move( tile.view ), std::move( tile.image ) } );
@@ -211,6 +218,79 @@ uint32_t TiledImage::BuildPyramidGpu()
     }
     mclog( LogLevel::Info, "TiledImage pyramid: GPU chain, %u levels", m_levels - 1 );
     return m_levels;
+}
+
+void TiledImage::InitPacking( TaskDispatch* td )
+{
+    const char* env = getenv( "IV_LZ4_TILES" );
+    if( ( env && strcmp( env, "0" ) == 0 ) || m_levels < 2 ) return;
+
+    m_packed.resize( m_levels );
+    for( uint32_t l = 1; l < m_levels; l++ )
+    {
+        auto pl = std::make_unique<PackedLevel>();
+        pl->entries.resize( m_tilesX[l] * m_tilesY[l] );
+        m_packed[l] = std::move( pl );
+    }
+
+    if( !td || td->NumWorkers() == 0 )
+    {
+        for( uint32_t l = 1; l < m_levels; l++ )
+        {
+            for( uint32_t i = 0; i < m_packed[l]->entries.size(); i++ )
+            {
+                m_packPending.fetch_add( 1, std::memory_order_relaxed );
+                PackOneTile( l, i );
+            }
+        }
+        return;
+    }
+    for( uint32_t l = 1; l < m_levels; l++ )
+    {
+        for( uint32_t i = 0; i < m_packed[l]->entries.size(); i++ )
+        {
+            m_packPending.fetch_add( 1, std::memory_order_relaxed );
+            td->Queue( [this,l,i] { PackOneTile( l, i ); } );
+        }
+    }
+}
+
+void TiledImage::PackOneTile( uint32_t level, uint32_t idx )
+{
+    const uint32_t tileBytes = tilePitch * tilePitch * m_bppTexture;
+    auto tmp = std::make_unique_for_overwrite<uint8_t[]>( tileBytes );
+    GatherTile( tmp.get(), level, idx % m_tilesX[level], idx / m_tilesX[level] );
+
+    const uint32_t cap = TilePack::PackBound( tilePitch, m_bppTexture );
+    auto scratch = std::make_unique_for_overwrite<uint8_t[]>( cap );
+    const uint32_t size = TilePack::Pack( tmp.get(), tilePitch, m_bppTexture, scratch.get(), cap );
+
+    auto buf = std::make_unique_for_overwrite<uint8_t[]>( size );
+    memcpy( buf.get(), scratch.get(), size );
+
+    PackedLevel& pl = *m_packed[level];
+    pl.entries[idx].blob = std::move( buf );
+    pl.entries[idx].size = size;
+
+    const uint32_t doneNow = pl.done.fetch_add( 1, std::memory_order_seq_cst ) + 1;
+    if( doneNow == m_tilesX[level] * m_tilesY[level] )
+    {
+        while( m_gatherGuard.load( std::memory_order_seq_cst ) != 0 ) std::this_thread::yield();
+        if( m_sdr ) m_sdrPyr[level].reset();
+        else m_hdrPyr[level].reset();
+
+        if( m_levelsPacked.fetch_add( 1, std::memory_order_acq_rel ) == m_levels - 2 )
+        {
+            uint64_t planeBytes = 0, blobBytes = 0;
+            for( uint32_t l = 1; l < m_levels; l++ )
+            {
+                planeBytes += uint64_t( m_w[l] ) * m_h[l] * m_bppTexture;
+                for( const auto& e : m_packed[l]->entries ) blobBytes += e.size;
+            }
+            mclog( LogLevel::Info, "TiledImage packed: %zu MB -> %zu MB", size_t( planeBytes >> 20 ), size_t( blobBytes >> 20 ) );
+        }
+    }
+    m_packPending.fetch_sub( 1, std::memory_order_release );
 }
 
 void TiledImage::CreatePipelines( VkFormat format )
@@ -440,7 +520,7 @@ TiledImage::Tile& TiledImage::EnsureTile( uint32_t level, uint32_t x, uint32_t y
     return m_tiles.insert( { key, std::move( tile ) } ).first->second;
 }
 
-void TiledImage::UploadTile( Tile& tile, uint32_t level, uint32_t x, uint32_t y )
+void TiledImage::GatherTile( uint8_t* dst, uint32_t level, uint32_t x, uint32_t y ) const
 {
     const uint32_t lw = m_w[level];
     const uint32_t lh = m_h[level];
@@ -449,7 +529,6 @@ void TiledImage::UploadTile( Tile& tile, uint32_t level, uint32_t x, uint32_t y 
     const uint32_t cw = std::min( tileSize, lw - x0 );
 
     const uint32_t rowBytes = tilePitch * m_bppTexture;
-    m_scratch.resize( size_t( rowBytes ) * tilePitch );
     const uint8_t* srcBase;
     if( level == 0 )
     {
@@ -471,13 +550,39 @@ void TiledImage::UploadTile( Tile& tile, uint32_t level, uint32_t x, uint32_t y 
     {
         const uint32_t sy = std::min( std::max( int32_t( y0 ) + int32_t( tv ) - int32_t( tileHalo ), 0 ), int32_t( lh ) - 1 );
         const uint8_t* srcRow = srcBase + size_t( sy ) * srcStride + size_t( srcStartX ) * m_bppTexture;
-        uint8_t* row = m_scratch.data() + size_t( tv ) * rowBytes;
+        uint8_t* row = dst + size_t( tv ) * rowBytes;
         for( uint32_t i = 0; i < padL; i++ ) memcpy( row + size_t( i ) * m_bppTexture, srcRow, m_bppTexture );
         memcpy( row + size_t( padL ) * m_bppTexture, srcRow, size_t( srcW ) * m_bppTexture );
         for( uint32_t i = 0; i < padR; i++ )
         {
             memcpy( row + size_t( padL + srcW + i ) * m_bppTexture, srcRow + size_t( srcW - 1 ) * m_bppTexture, m_bppTexture );
         }
+    }
+}
+
+void TiledImage::UploadTile( Tile& tile, uint32_t level, uint32_t x, uint32_t y )
+{
+    const uint64_t tileBytes = uint64_t( tilePitch ) * tilePitch * m_bppTexture;
+    m_scratch.resize( tileBytes );
+
+    PackedLevel* pl = level > 0 && level < m_packed.size() ? m_packed[level].get() : nullptr;
+    m_gatherGuard.fetch_add( 1, std::memory_order_seq_cst );
+    if( pl && pl->done.load( std::memory_order_seq_cst ) == m_tilesX[level] * m_tilesY[level] )
+    {
+        m_gatherGuard.fetch_sub( 1, std::memory_order_seq_cst );
+        const PackedLevel::Entry& e = pl->entries[y * m_tilesX[level] + x];
+        uint8_t* temp = m_scratch.data();
+        if( m_bppTexture == 8 )
+        {
+            m_scratchX.resize( tileBytes );
+            temp = m_scratchX.data();
+        }
+        TilePack::Unpack( e.blob.get(), e.size, m_scratch.data(), temp, tilePitch, m_bppTexture );
+    }
+    else
+    {
+        GatherTile( m_scratch.data(), level, x, y );
+        m_gatherGuard.fetch_sub( 1, std::memory_order_seq_cst );
     }
 
     auto& ring = m_device.GetStagingRing();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <stdint.h>
 #include <vector>
@@ -76,9 +77,23 @@ private:
         return ( uint64_t( level ) << 42 ) | ( uint64_t( x ) << 21 ) | uint64_t( y );
     }
 
+    struct PackedLevel
+    {
+        struct Entry
+        {
+            std::unique_ptr<uint8_t[]> blob;
+            uint32_t size = 0;
+        };
+        std::vector<Entry> entries;
+        std::atomic<uint32_t> done { 0 };
+    };
+
     void BuildLevels( uint32_t width, uint32_t height );
     void BuildPyramid( TaskDispatch* td );
     uint32_t BuildPyramidGpu();
+    void InitPacking( TaskDispatch* td );
+    void PackOneTile( uint32_t level, uint32_t idx );
+    void GatherTile( uint8_t* dst, uint32_t level, uint32_t x, uint32_t y ) const;
     void CreatePipelines( VkFormat format );
     Tile& EnsureTile( uint32_t level, uint32_t x, uint32_t y );
     void UploadTile( Tile& tile, uint32_t level, uint32_t x, uint32_t y );
@@ -101,7 +116,13 @@ private:
     std::vector<uint32_t> m_tilesX;
     std::vector<uint32_t> m_tilesY;
     std::vector<uint8_t> m_scratch;
+    std::vector<uint8_t> m_scratchX;
     uint32_t m_levels = 0;
+
+    std::vector<std::unique_ptr<PackedLevel>> m_packed;
+    std::atomic<uint32_t> m_packPending { 0 };
+    std::atomic<uint32_t> m_gatherGuard { 0 };
+    std::atomic<uint32_t> m_levelsPacked { 0 };
 
     uint64_t m_budget = 0;
     uint64_t m_resident = 0;

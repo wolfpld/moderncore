@@ -5,11 +5,10 @@
 #include <ImfStandardAttributes.h>
 #include <lcms2.h>
 
-#include "ExrLoader.hpp"
-
 #include "contrib/half.hpp"
+
+#include "ExrLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/Colorspace.hpp"
 #include "util/DataBuffer.hpp"
@@ -18,7 +17,7 @@
 #include "util/TaskDispatch.hpp"
 #include "util/Tonemapper.hpp"
 
-static void FixAlpha( float* ptr, size_t sz )
+static void FixAlpha( half_float::half* ptr, size_t sz )
 {
     ptr += 3;
     do
@@ -170,115 +169,78 @@ std::unique_ptr<BitmapHdrHalf> ExrLoader::LoadHdr( Colorspace colorspace )
     auto width = dw.max.x - dw.min.x + 1;
     auto height = dw.max.y - dw.min.y + 1;
 
+    auto bmp = std::make_unique<BitmapHdrHalf>( width, height, colorspace );
+
+    const auto chroma = m_exr->header().findTypedAttribute<OPENEXR_IMF_INTERNAL_NAMESPACE::ChromaticitiesAttribute>( "chromaticities" );
+    if( !chroma && colorspace == Colorspace::BT709 )
+    {
+        m_exr->setFrameBuffer( (Imf::Rgba*)bmp->Data() - dw.min.x - dw.min.y * width, 1, width );
+        m_exr->readPixels( dw.min.y, dw.max.y );
+        FixAlpha( bmp->Data(), width * height );
+        return bmp;
+    }
+
     std::vector<Imf::Rgba> hdr;
     hdr.resize( width * height );
 
     m_exr->setFrameBuffer( hdr.data() - dw.min.x - dw.min.y * width, 1, width );
     m_exr->readPixels( dw.min.y, dw.max.y );
 
-    auto bmp = std::make_unique<BitmapHdr>( width, height, colorspace );
+    cmsHPROFILE profileIn = nullptr;
+    cmsHPROFILE profileOut = nullptr;
+    cmsToneCurve* linear = cmsBuildGamma( nullptr, 1 );
+    cmsToneCurve* linear3[3] = { linear, linear, linear };
 
-    const auto chroma = m_exr->header().findTypedAttribute<OPENEXR_IMF_INTERNAL_NAMESPACE::ChromaticitiesAttribute>( "chromaticities" );
     if( chroma )
     {
         const auto neutral = m_exr->header().findTypedAttribute<IMATH_NAMESPACE::V2f>( "adoptedNeutral" );
         const auto white = neutral ? cmsCIExyY { neutral->x, neutral->y, 1 } : cmsCIExyY { 0.3127f, 0.329f, 1 };
 
-        const auto& cv = chroma->value();
         const cmsCIExyYTRIPLE primaries = {
             { chroma->value().red.x, chroma->value().red.y, 1 },
             { chroma->value().green.x, chroma->value().green.y, 1 },
             { chroma->value().blue.x, chroma->value().blue.y, 1 }
         };
-        cmsToneCurve* linear = cmsBuildGamma( nullptr, 1 );
-        cmsToneCurve* linear3[3] = { linear, linear, linear };
 
-        auto profileIn = cmsCreateRGBProfile( &white, &primaries, linear3 );
-        auto profileOut = cmsCreateRGBProfile( &white709, colorspace == Colorspace::BT709 ? &primaries709 : &primaries2020, linear3 );
-        auto transform = cmsCreateTransform( profileIn, TYPE_RGBA_HALF_FLT, profileOut, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
-
-        if( m_td )
-        {
-            auto src = hdr.data();
-            auto dst = bmp->Data();
-            auto sz = width * height;
-            while( sz > 0 )
-            {
-                auto chunk = std::min<size_t>( sz, 16 * 1024 );
-                m_td->Queue( [src, dst, chunk, transform] {
-                    cmsDoTransform( transform, src, dst, chunk );
-                    FixAlpha( dst, chunk );
-                } );
-                src += chunk;
-                dst += chunk * 4;
-                sz -= chunk;
-            }
-            m_td->Sync();
-        }
-        else
-        {
-            cmsDoTransform( transform, hdr.data(), bmp->Data(), width * height );
-            FixAlpha( bmp->Data(), width * height );
-        }
-
-        cmsDeleteTransform( transform );
-        cmsCloseProfile( profileIn );
-        cmsCloseProfile( profileOut );
-        cmsFreeToneCurve( linear );
-    }
-    else if( colorspace == Colorspace::BT2020 )
-    {
-        cmsToneCurve* linear = cmsBuildGamma( nullptr, 1 );
-        cmsToneCurve* linear3[3] = { linear, linear, linear };
-
-        auto profileIn = cmsCreateRGBProfile( &white709, &primaries709, linear3 );
-        auto profileOut = cmsCreateRGBProfile( &white709, &primaries2020, linear3 );
-        auto transform = cmsCreateTransform( profileIn, TYPE_RGBA_HALF_FLT, profileOut, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
-
-        if( m_td )
-        {
-            auto src = hdr.data();
-            auto dst = bmp->Data();
-            auto sz = width * height;
-            while( sz > 0 )
-            {
-                auto chunk = std::min<size_t>( sz, 16 * 1024 );
-                m_td->Queue( [src, dst, chunk, transform] {
-                    cmsDoTransform( transform, src, dst, chunk );
-                    FixAlpha( dst, chunk );
-                } );
-                src += chunk;
-                dst += chunk * 4;
-                sz -= chunk;
-            }
-            m_td->Sync();
-        }
-        else
-        {
-            cmsDoTransform( transform, hdr.data(), bmp->Data(), width * height );
-            FixAlpha( bmp->Data(), width * height );
-        }
-
-        cmsDeleteTransform( transform );
-        cmsCloseProfile( profileIn );
-        cmsCloseProfile( profileOut );
-        cmsFreeToneCurve( linear );
+        profileIn = cmsCreateRGBProfile( &white, &primaries, linear3 );
+        profileOut = cmsCreateRGBProfile( &white709, colorspace == Colorspace::BT709 ? &primaries709 : &primaries2020, linear3 );
     }
     else
     {
-        auto dst = bmp->Data();
-        auto src = hdr.data();
-        auto sz = width * height;
-        do
-        {
-            *dst++ = src->r;
-            *dst++ = src->g;
-            *dst++ = src->b;
-            *dst++ = 1;
-            src++;
-        }
-        while( --sz );
+        profileIn = cmsCreateRGBProfile( &white709, &primaries709, linear3 );
+        profileOut = cmsCreateRGBProfile( &white709, &primaries2020, linear3 );
     }
 
-    return std::make_unique<BitmapHdrHalf>( *bmp );
+    auto transform = cmsCreateTransform( profileIn, TYPE_RGBA_HALF_FLT, profileOut, TYPE_RGBA_HALF_FLT, INTENT_PERCEPTUAL, 0 );
+
+    if( m_td )
+    {
+        auto src = hdr.data();
+        auto dst = bmp->Data();
+        auto sz = width * height;
+        while( sz > 0 )
+        {
+            auto chunk = std::min<size_t>( sz, 16 * 1024 );
+            m_td->Queue( [src, dst, chunk, transform] {
+                cmsDoTransform( transform, src, dst, chunk );
+                FixAlpha( dst, chunk );
+            } );
+            src += chunk;
+            dst += chunk * 4;
+            sz -= chunk;
+        }
+        m_td->Sync();
+    }
+    else
+    {
+        cmsDoTransform( transform, hdr.data(), bmp->Data(), width * height );
+        FixAlpha( bmp->Data(), width * height );
+    }
+
+    cmsDeleteTransform( transform );
+    cmsCloseProfile( profileIn );
+    cmsCloseProfile( profileOut );
+    cmsFreeToneCurve( linear );
+
+    return bmp;
 }

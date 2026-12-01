@@ -360,8 +360,8 @@ Texture::Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, b
 {
     ZoneScoped;
 
-    const bool half = format == VK_FORMAT_R16G16B16A16_SFLOAT;
-    const auto mipChain = GetMipChain( mips, bitmap.Width(), bitmap.Height(), half ? 8 : 16 );
+    CheckPanic( format == VK_FORMAT_R16G16B16A16_SFLOAT, "BitmapHdr uploads require VK_FORMAT_R16G16B16A16_SFLOAT" );
+    const auto mipChain = GetMipChain( mips, bitmap.Width(), bitmap.Height(), 8 );
     const auto mipLevels = (uint32_t)mipChain.size();
     const auto hostImageCopy = device.UseHostImageCopy();
     mipGen = CullMipGen( device, mipGen, format, bitmap.Width(), bitmap.Height(), mipLevels, hostImageCopy );
@@ -373,40 +373,22 @@ Texture::Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, b
     {
         if( mipGen )
         {
-            if( half )
-            {
-                const auto tmp = std::make_unique<BitmapHdrHalf>( bitmap );
-                HostCopyLevel( device, *m_image, 0, bitmap.Width(), bitmap.Height(), tmp->Data() );
-            }
-            else
-            {
-                HostCopyLevel( device, *m_image, 0, bitmap.Width(), bitmap.Height(), bitmap.Data() );
-            }
+            const auto tmp = std::make_unique<BitmapHdrHalf>( bitmap );
+            HostCopyLevel( device, *m_image, 0, bitmap.Width(), bitmap.Height(), tmp->Data() );
             FinishUploadGpu( device, *mipGen, mipLevels, fencesOut, true );
         }
-        else if( half )
+        else
         {
             auto tmp = std::make_unique<BitmapHdrHalf>( bitmap );
             auto bmpptr = tmp.get();
             HostCopy( device, *m_image, mipChain, std::move( tmp ), bmpptr, td );
         }
-        else
-        {
-            HostCopy( device, *m_image, mipChain, std::unique_ptr<BitmapHdr>(), &bitmap, td );
-        }
     }
     else
     {
-        if( half )
-        {
-            auto tmp = std::make_unique<BitmapHdrHalf>( bitmap );
-            auto bmpptr = tmp.get();
-            Upload( device, mipChain, 8, bmpptr, std::move( tmp ), td, fencesOut, mipGen );
-        }
-        else
-        {
-            Upload( device, mipChain, 16, &bitmap, std::unique_ptr<BitmapHdr>(), td, fencesOut, mipGen );
-        }
+        auto tmp = std::make_unique<BitmapHdrHalf>( bitmap );
+        auto bmpptr = tmp.get();
+        Upload( device, mipChain, 8, bmpptr, std::move( tmp ), td, fencesOut, mipGen );
     }
 }
 

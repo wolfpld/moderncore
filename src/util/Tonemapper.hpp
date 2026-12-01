@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace half_float { class half; }
+
 namespace ToneMap
 {
 
@@ -15,6 +17,7 @@ enum class Operator
 };
 
 void Process( Operator op, uint32_t* dst, float* src, size_t sz );
+void Process( Operator op, uint32_t* dst, const half_float::half* src, size_t sz );
 
 
 struct HdrColor

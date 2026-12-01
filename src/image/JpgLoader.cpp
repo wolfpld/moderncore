@@ -14,6 +14,7 @@
 #include "util/Colorspace.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/BitmapHdrHalf.hpp"
 #include "util/EmbedData.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/PixelBytes.hpp"
@@ -724,7 +725,7 @@ static bool ProbeAlternateSpace( FILE* file, int offset, cmsHPROFILE& altProfile
     return altProfile != nullptr;
 }
 
-std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
 {
     if( !IsHdr() ) return nullptr;
 
@@ -826,7 +827,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
     {
         if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
         finishColor();
-        return baseFloat;
+        return std::make_unique<BitmapHdrHalf>( *baseFloat );
     }
 
     fseek( *m_file, m_gainMapOffset, SEEK_SET );
@@ -843,7 +844,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
         delete[] gainMap;
         if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
         finishColor();
-        return baseFloat;
+        return std::make_unique<BitmapHdrHalf>( *baseFloat );
     }
 
     jpeg_create_decompress( &gcinfo );
@@ -926,7 +927,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
             jpeg_destroy_decompress( &gcinfo );
             if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
             finishColor();
-            return baseFloat;
+            return std::make_unique<BitmapHdrHalf>( *baseFloat );
         }
 
         auto root = doc->child( "x:xmpmeta" ).child( "rdf:RDF" ).child( "rdf:Description" );
@@ -936,7 +937,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
             jpeg_destroy_decompress( &gcinfo );
             if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
             finishColor();
-            return baseFloat;
+            return std::make_unique<BitmapHdrHalf>( *baseFloat );
         }
 
         const auto attrGamma = root.attribute( "hdrgm:Gamma" );
@@ -968,7 +969,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
         jpeg_destroy_decompress( &gcinfo );
         if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
         finishColor();
-        return baseFloat;
+        return std::make_unique<BitmapHdrHalf>( *baseFloat );
     }
 
     jpeg_start_decompress( &gcinfo );
@@ -1006,7 +1007,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
         ApplyGainMapGray( dstG, dstG, plane, PixelCount( baseFloat->Width(), baseFloat->Height() ), ch, m_td );
         delete[] plane;
         finishColor();
-        return baseFloat;
+        return std::make_unique<BitmapHdrHalf>( *baseFloat );
     }
 
     if( gmChannels != 3 )
@@ -1015,7 +1016,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
         delete[] gainMap;
         if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
         finishColor();
-        return baseFloat;
+        return std::make_unique<BitmapHdrHalf>( *baseFloat );
     }
 
     auto gmFloat = std::make_unique<BitmapHdr>( gmW, gmH, colorspace );
@@ -1048,7 +1049,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
     ApplyGainMap( dst, dst, gm, sz, ch, m_td );
 
     finishColor();
-    return baseFloat;
+    return std::make_unique<BitmapHdrHalf>( *baseFloat );
 }
 
 // Returns the file position of the MPF TIFF header (first byte after the 'MPF\0' fourcc), or -1.

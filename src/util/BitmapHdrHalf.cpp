@@ -17,6 +17,9 @@
 
 #include "BitmapHdr.hpp"
 #include "BitmapHdrHalf.hpp"
+
+#include "PixelBytes.hpp"
+#include "Bitmap.hpp"
 #include "IccTransform.hpp"
 #include "Logs.hpp"
 #include "Panic.hpp"
@@ -188,6 +191,151 @@ void BitmapHdrHalf::SetColorspace( Colorspace colorspace, TaskDispatch* td )
     cmsFreeToneCurve( linear );
 
     m_colorspace = colorspace;
+}
+
+void BitmapHdrHalf::NormalizeOrientation()
+{
+    if( m_orientation <= 1 ) return;
+
+    switch( m_orientation )
+    {
+    case 2:
+        FlipHorizontal();
+        break;
+    case 3:
+        Rotate180();
+        break;
+    case 4:
+        FlipVertical();
+        break;
+    case 5:
+        Rotate270();
+        FlipVertical();
+        break;
+    case 6:
+        Rotate90();
+        break;
+    case 7:
+        Rotate90();
+        FlipVertical();
+        break;
+    case 8:
+        Rotate270();
+        break;
+    default:
+        Panic( "Invalid orientation value!" );
+    }
+
+    m_orientation = 1;
+}
+
+
+void BitmapHdrHalf::FlipVertical()
+{
+    auto ptr1 = m_data;
+    auto ptr2 = m_data + size_t( m_height - 1 ) * m_width * 4;
+    auto tmp = PixelAlloc<half_float::half>( m_width, 1 );
+
+    const auto rowBytes = size_t( m_width ) * 4 * sizeof( half_float::half );
+    for( uint32_t y=0; y<m_height/2; y++ )
+    {
+        memcpy( tmp, ptr1, rowBytes );
+        memcpy( ptr1, ptr2, rowBytes );
+        memcpy( ptr2, tmp, rowBytes );
+        ptr1 += m_width * 4;
+        ptr2 -= m_width * 4;
+    }
+
+    delete[] tmp;
+}
+
+void BitmapHdrHalf::FlipHorizontal()
+{
+    auto ptr = m_data;
+
+    for( uint32_t y=0; y<m_height; y++ )
+    {
+        auto ptr1 = ptr;
+        auto ptr2 = ptr + ( m_width - 1 ) * 4;
+
+        for( uint32_t x=0; x<m_width/2; x++ )
+        {
+            half_float::half tmp[4];
+            memcpy( tmp, ptr1, sizeof( tmp ) );
+            memcpy( ptr1, ptr2, sizeof( tmp ) );
+            memcpy( ptr2, tmp, sizeof( tmp ) );
+            ptr1 += 4;
+            ptr2 -= 4;
+        }
+
+        ptr += m_width * 4;
+    }
+}
+
+void BitmapHdrHalf::Rotate90()
+{
+    auto tmp = PixelAlloc<half_float::half>( m_width, m_height );
+
+    auto src = m_data;
+    auto dst = tmp;
+
+    for( size_t y=0; y<m_height; y++ )
+    {
+        for( size_t x=0; x<m_width; x++ )
+        {
+            memcpy( dst + ( x * m_height + m_height - y - 1 ) * 4, src + ( y * m_width + x ) * 4, 4 * sizeof( half_float::half ) );
+        }
+    }
+
+    delete[] m_data;
+    m_data = tmp;
+    std::swap( m_width, m_height );
+}
+
+void BitmapHdrHalf::Rotate180()
+{
+    auto ptr1 = m_data;
+    auto ptr2 = m_data + ( PixelCount( m_width, m_height ) - 1 ) * 4;
+
+    for( size_t i=0; i<PixelCount( m_width, m_height ) / 2; i++ )
+    {
+        half_float::half tmp[4];
+        memcpy( tmp, ptr1, sizeof( tmp ) );
+        memcpy( ptr1, ptr2, sizeof( tmp ) );
+        memcpy( ptr2, tmp, sizeof( tmp ) );
+        ptr1 += 4;
+        ptr2 -= 4;
+    }
+}
+
+void BitmapHdrHalf::Rotate270()
+{
+    auto tmp = PixelAlloc<half_float::half>( m_width, m_height );
+
+    auto src = m_data;
+    auto dst = tmp;
+
+    for( size_t y=0; y<m_height; y++ )
+    {
+        for( size_t x=0; x<m_width; x++ )
+        {
+            memcpy( dst + ( ( m_width - x - 1 ) * m_height + y ) * 4, src + ( y * m_width + x ) * 4, 4 * sizeof( half_float::half ) );
+        }
+    }
+
+    delete[] m_data;
+    m_data = tmp;
+    std::swap( m_width, m_height );
+}
+
+
+std::unique_ptr<Bitmap> BitmapHdrHalf::Tonemap( ToneMap::Operator op )
+{
+    ZoneScoped;
+    CheckPanic( m_colorspace == Colorspace::BT709, "Tone mapping requires BT.709 colorspace" );
+    auto bmp = std::make_unique<Bitmap>( m_width, m_height, m_orientation );
+    ToneMap::Process( op, (uint32_t*)bmp->Data(), m_data, size_t( m_width ) * m_height );
+    return bmp;
 }
 
 bool BitmapHdrHalf::SaveExr( const char* path ) const

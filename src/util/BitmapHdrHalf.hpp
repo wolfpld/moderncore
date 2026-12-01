@@ -33,6 +33,15 @@ public:
     [[nodiscard]] int Orientation() const { return m_orientation; }
     [[nodiscard]] Colorspace GetColorspace() const { return m_colorspace; }
 
+    [[nodiscard]] std::unique_ptr<Bitmap> Tonemap( ToneMap::Operator op );
+
+    void NormalizeOrientation();
+    void FlipVertical();
+    void FlipHorizontal();
+    void Rotate90();
+    void Rotate180();
+    void Rotate270();
+
     bool SaveExr( const char* path ) const;
     bool SaveExr( int fd ) const;
 

@@ -13,7 +13,6 @@
 #include "shader/TiledGeometry.h"
 
 class Bitmap;
-class BitmapHdr;
 class BitmapHdrHalf;
 class GarbageChute;
 class TaskDispatch;
@@ -35,7 +34,7 @@ public:
     static constexpr float lodBias = -1.0f;
 
     TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<Bitmap>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td = nullptr );
-    TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdr>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td = nullptr );
+    TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdrHalf>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td = nullptr );
     ~TiledImage() override;
     NoCopy( TiledImage );
 

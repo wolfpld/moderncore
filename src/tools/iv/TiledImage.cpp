@@ -15,7 +15,6 @@
 #include "shader/TiledPqFrag.hpp"
 #include "shader/TiledVert.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/EmbedData.hpp"
 #include "util/TaskDispatch.hpp"
@@ -97,10 +96,10 @@ TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::sha
     mclog( LogLevel::Debug, "TiledImage SDR: %ux%u, %u levels", m_w[0], m_h[0], m_levels );
 }
 
-TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdr>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td )
+TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdrHalf>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td )
     : m_device( device )
     , m_garbage( garbage )
-    , m_hdr( std::make_shared<BitmapHdrHalf>( *bitmap ) )
+    , m_hdr( bitmap )
     , m_format( format )
     , m_bppTexture( 8 )
     , m_budget( budgetBytes )

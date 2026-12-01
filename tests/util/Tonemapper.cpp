@@ -1,8 +1,10 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 #include <src/util/Simd.hpp>
+#include <contrib/half.hpp>
 #include <src/util/Tonemapper.hpp>
 #include <stdint.h>
+#include <cmath>
 #include <vector>
 
 namespace
@@ -328,4 +330,35 @@ TEST_CASE( "Simd math helpers match std math", "[simd][math]" )
         }
     }
 #endif
+}
+
+TEST_CASE( "Tonemapper half overload matches float at chunk boundary", "[tonemapper][process][parity]" )
+{
+    const size_t px = 4097;   // one full 4096-pixel chunk plus one, exercising the advance across the boundary
+    std::vector<float> fsrc( px * 4 );
+    std::vector<half_float::half> hsrc( px * 4 );
+    for( size_t i = 0; i < px * 4; i++ )
+    {
+        float t;
+        switch( i % 4 )
+        {
+        case 0: t = std::ldexp( float( i % 128 ), -22 ); break;   // denormals and small values
+        case 1: t = float( ( i / 4 ) % 128 ) / 127.0f; break;     // SDR range ramp
+        case 2: t = float( ( i / 4 ) % 256 ); break;              // highlights
+        default: t = float( ( i / 4 ) % 256 ) / 255.0f; break;    // alpha ramp
+        }
+        hsrc[i] = half_float::half( t );
+        fsrc[i] = float( hsrc[i] );   // exactly the value the half overload will widen to
+    }
+
+    for( ToneMap::Operator op : { ToneMap::Operator::AgX, ToneMap::Operator::AgXGolden, ToneMap::Operator::AgXPunchy, ToneMap::Operator::PbrNeutral } )
+    {
+        std::vector<uint32_t> dstF( px );
+        std::vector<uint32_t> dstH( px );
+        ToneMap::Process( op, dstF.data(), fsrc.data(), px );
+        ToneMap::Process( op, dstH.data(), hsrc.data(), px );
+
+        REQUIRE( dstF[1000] != dstF[2500] );   // ramp must produce varying output; guards against vacuous comparison
+        REQUIRE( dstF == dstH );
+    }
 }

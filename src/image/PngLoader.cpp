@@ -8,6 +8,7 @@
 #include "PngLoader.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/BitmapHdrHalf.hpp"
 #include "util/Colorspace.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
@@ -414,7 +415,7 @@ bool PngLoader::IsHdr()
     return HasWideGamutIcc();
 }
 
-std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_buf, "Invalid PNG file" );
     QueryHeader();
@@ -548,7 +549,7 @@ std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
         cmsCloseProfile( profileOut );
         cmsFreeToneCurve( linear );
 
-        return hdr;
+        return std::make_unique<BitmapHdrHalf>( *hdr );
     }
     catch( const PngError& e )
     {

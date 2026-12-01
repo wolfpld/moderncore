@@ -8,6 +8,7 @@
 #include "JxlLoader.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/BitmapHdrHalf.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
@@ -105,7 +106,7 @@ std::unique_ptr<Bitmap> JxlLoader::Load()
     return bmp;
 }
 
-std::unique_ptr<BitmapHdr> JxlLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdrHalf> JxlLoader::LoadHdr( Colorspace colorspace )
 {
     if( !m_dec && !Open() ) return nullptr;
 
@@ -159,7 +160,7 @@ std::unique_ptr<BitmapHdr> JxlLoader::LoadHdr( Colorspace colorspace )
         }
     }
 
-    return bmp;
+    return std::make_unique<BitmapHdrHalf>( *bmp );
 }
 
 bool JxlLoader::Open()

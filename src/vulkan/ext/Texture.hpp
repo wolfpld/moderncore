@@ -11,7 +11,6 @@
 #include "vulkan/ext/ImageModel.hpp"
 
 class Bitmap;
-class BitmapHdr;
 class BitmapHdrHalf;
 class MipGen;
 struct MipData;
@@ -23,7 +22,7 @@ class Texture : public VlkBase, public ImageModel
 {
 public:
     Texture( VlkDevice& device, const Bitmap& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td = nullptr, MipGen* mipGen = nullptr );
-    Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td = nullptr, MipGen* mipGen = nullptr );
+    Texture( VlkDevice& device, const BitmapHdrHalf& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td = nullptr, MipGen* mipGen = nullptr );
     NoCopy( Texture );
 
     std::shared_ptr<Bitmap> ReadbackSdr( VlkDevice& device ) const override;

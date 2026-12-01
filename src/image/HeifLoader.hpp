@@ -10,6 +10,7 @@
 
 class Bitmap;
 class BitmapHdr;
+class BitmapHdrHalf;
 class FileBuffer;
 class FileWrapper;
 class TaskDispatch;
@@ -39,7 +40,7 @@ public:
     [[nodiscard]] bool IsHdr() override;
 
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
-    [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
+    [[nodiscard]] std::unique_ptr<BitmapHdrHalf> LoadHdr( Colorspace colorspace ) override;
 
 private:
     [[nodiscard]] bool Open();

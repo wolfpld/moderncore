@@ -23,7 +23,6 @@
 #include "image/ImageLoader.hpp"
 #include "image/vector/SvgImage.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/Config.hpp"
 #include "util/EmbedData.hpp"
@@ -512,9 +511,8 @@ static void SaveImage( const char* path, ImageType type, const std::shared_ptr<I
     }
     else
     {
-        auto half = tex->ReadbackHdr( device );
-        half->SetColorspace( Colorspace::BT709, td );
-        auto hdr = std::make_shared<BitmapHdr>( *half );
+        auto hdr = tex->ReadbackHdr( device );
+        hdr->SetColorspace( Colorspace::BT709, td );
         bmp = hdr->Tonemap( ToneMap::Operator::PbrNeutral );
     }
 
@@ -893,9 +891,8 @@ bool Viewport::SendClipboard( const char* mimeType, int32_t fd )
         }
         else
         {
-            auto half = m_clipboard->ReadbackHdr( *m_device );
-            half->SetColorspace( Colorspace::BT709, m_td.get() );
-            auto hdr = std::make_shared<BitmapHdr>( *half );
+            auto hdr = m_clipboard->ReadbackHdr( *m_device );
+            hdr->SetColorspace( Colorspace::BT709, m_td.get() );
             bmp = hdr->Tonemap( ToneMap::Operator::PbrNeutral );
         }
 
@@ -1010,7 +1007,7 @@ void Viewport::CutSelection()
     const auto sel = m_clipboardClip;
 
     std::shared_ptr<Bitmap> cutSdr;
-    std::shared_ptr<BitmapHdr> cutHdr;
+    std::shared_ptr<BitmapHdrHalf> cutHdr;
     if( m_clipboard->Format() == SdrFormat )
     {
         cutSdr = m_clipboard->ReadbackSdr( *m_device );
@@ -1018,9 +1015,8 @@ void Viewport::CutSelection()
     }
     else
     {
-        auto half = m_clipboard->ReadbackHdr( *m_device );
-        half->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
-        cutHdr = std::make_shared<BitmapHdr>( *half );
+        cutHdr = m_clipboard->ReadbackHdr( *m_device );
+        cutHdr->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
     }
 
     std::lock_guard lock( m_lock );

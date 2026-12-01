@@ -9,6 +9,7 @@
 #include "StbImageLoader.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/BitmapHdrHalf.hpp"
 #include "util/IccTransform.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
@@ -54,7 +55,7 @@ std::unique_ptr<Bitmap> StbImageLoader::Load()
     return bmp;
 }
 
-std::unique_ptr<BitmapHdr> StbImageLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdrHalf> StbImageLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_valid, "Invalid stb_image file" );
     if( !m_hdr ) return nullptr;
@@ -101,5 +102,5 @@ std::unique_ptr<BitmapHdr> StbImageLoader::LoadHdr( Colorspace colorspace )
     }
 
     stbi_image_free( data );
-    return hdr;
+    return std::make_unique<BitmapHdrHalf>( *hdr );
 }

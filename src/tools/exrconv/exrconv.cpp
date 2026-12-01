@@ -4,7 +4,6 @@
 
 #include "image/ImageLoader.hpp"
 #include "util/Ansi.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/Home.hpp"
 #include "util/Logs.hpp"
@@ -57,8 +56,7 @@ int main( int argc, char** argv )
     auto hdr = loader->LoadHdr();
     CheckPanic( hdr, "Failed to load image %s", inFile );
 
-    auto half = std::make_unique<BitmapHdrHalf>( *hdr );
-    half->SaveExr( outFile );
+    hdr->SaveExr( outFile );
 
     return 0;
 }

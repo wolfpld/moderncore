@@ -6,8 +6,11 @@
 #include <lcms2.h>
 
 #include "ExrLoader.hpp"
+
+#include "contrib/half.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/BitmapHdrHalf.hpp"
 #include "util/Colorspace.hpp"
 #include "util/DataBuffer.hpp"
 #include "util/FileWrapper.hpp"
@@ -158,7 +161,7 @@ std::unique_ptr<Bitmap> ExrLoader::Load()
     }
 }
 
-std::unique_ptr<BitmapHdr> ExrLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdrHalf> ExrLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_exr, "Invalid EXR file" );
     CheckPanic( colorspace == Colorspace::BT709 || colorspace == Colorspace::BT2020, "Invalid colorspace" );
@@ -277,5 +280,5 @@ std::unique_ptr<BitmapHdr> ExrLoader::LoadHdr( Colorspace colorspace )
         while( --sz );
     }
 
-    return bmp;
+    return std::make_unique<BitmapHdrHalf>( *bmp );
 }

@@ -9,6 +9,7 @@
 class Bitmap;
 class BitmapAnim;
 class BitmapHdr;
+class BitmapHdrHalf;
 class DataBuffer;
 class TaskDispatch;
 class VectorImage;
@@ -25,7 +26,7 @@ public:
 
     [[nodiscard]] virtual std::unique_ptr<Bitmap> Load() = 0;
     [[nodiscard]] virtual std::unique_ptr<BitmapAnim> LoadAnim();
-    [[nodiscard]] virtual std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace = Colorspace::BT709 );
+    [[nodiscard]] virtual std::unique_ptr<BitmapHdrHalf> LoadHdr( Colorspace colorspace = Colorspace::BT709 );
 };
 
 std::unique_ptr<ImageLoader> GetImageLoader( const char* path, ToneMap::Operator tonemap, TaskDispatch* td = nullptr, struct timespec* mtime = nullptr );

@@ -11,6 +11,7 @@
 #include "util/Alloca.h"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/BitmapHdrHalf.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/HdrEotf.hpp"
@@ -270,13 +271,13 @@ std::unique_ptr<Bitmap> HeifLoader::Load()
         }
         else
         {
-            std::unique_ptr<BitmapHdr> hdr = LoadHdr( Colorspace::BT709 );
+            std::unique_ptr<BitmapHdrHalf> hdr = LoadHdr( Colorspace::BT709 );
             return hdr ? hdr->Tonemap( m_tonemap ) : nullptr;
         }
     }
 }
 
-std::unique_ptr<BitmapHdr> HeifLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdrHalf> HeifLoader::LoadHdr( Colorspace colorspace )
 {
     if( !m_opened && !Open() ) return nullptr;
     if( !SetupDecode( true, colorspace ) ) return nullptr;
@@ -308,7 +309,7 @@ std::unique_ptr<BitmapHdr> HeifLoader::LoadHdr( Colorspace colorspace )
         TransformAndTransfer( bmp->Data(), m_width * m_height, 0 );
     }
 
-    return bmp;
+    return std::make_unique<BitmapHdrHalf>( *bmp );
 }
 
 bool HeifLoader::Open()

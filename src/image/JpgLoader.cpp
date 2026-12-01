@@ -13,10 +13,10 @@
 #include "JpgLoader.hpp"
 #include "util/Colorspace.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/EmbedData.hpp"
 #include "util/FileWrapper.hpp"
+#include "util/HalfConv.hpp"
 #include "util/PixelBytes.hpp"
 #include "util/Panic.hpp"
 #include "util/Simd.hpp"
@@ -608,11 +608,34 @@ static void ResizePlane( TaskDispatch* td, float*& plane, size_t inW, size_t inH
     plane = data;
 }
 
-static void SetOpaqueAlpha( BitmapHdr* bmp )
+static std::unique_ptr<float[]> ResizeFloatRgba( TaskDispatch* td, const float* plane, size_t inW, size_t inH, size_t outW, size_t outH )
 {
-    auto sz = PixelCount( bmp->Width(), bmp->Height() );
-    auto ptr = bmp->Data();
-    while( sz-- > 0 )
+    std::unique_ptr<float[]> data( new float[outW * outH * 4] );
+    STBIR_RESIZE resize;
+    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_RGBA, STBIR_TYPE_FLOAT );
+    stbir_set_non_pm_alpha_speed_over_quality( &resize, 1 );
+    if( !td )
+    {
+        CheckPanic( stbir_resize_extended( &resize ), "Failed to resize gain map" );
+        return data;
+    }
+    auto threads = td->NumWorkers() + 1;
+    threads = stbir_build_samplers_with_splits( &resize, threads );
+    CheckPanic( threads, "Failed to build resize samplers" );
+    for( size_t i=0; i<threads; i++ )
+    {
+        td->Queue( [i, &resize, threads] {
+            CheckPanic( stbir_resize_extended_split( &resize, i, 1 ), "Failed to resize gain map" );
+        } );
+    }
+    td->Sync();
+    stbir_free_samplers( &resize );
+    return data;
+}
+
+static void SetOpaqueAlpha( float* ptr, size_t px )
+{
+    while( px-- > 0 )
     {
         ptr[3] = 1.f;
         ptr += 4;
@@ -738,7 +761,34 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
         mclog( LogLevel::Info, "JPEG: Applying gain map in the alternate colour space" );
     }
 
-    auto baseFloat = std::make_unique<BitmapHdr>( base->Width(), base->Height(), colorspace, m_orientation );
+    const auto bw = base->Width();
+    const auto bh = base->Height();
+    const auto px = PixelCount( bw, bh );
+    std::unique_ptr<float[]> baseFloat( new float[px * 4] );
+
+    const auto toStorage = [this, bw, bh, colorspace]( const std::unique_ptr<float[]>& src ) -> std::unique_ptr<BitmapHdrHalf>
+    {
+        auto bmp = std::make_unique<BitmapHdrHalf>( bw, bh, colorspace, m_orientation );
+        auto dst = bmp->Data();
+        size_t sz = PixelChannelCount( bw, bh );
+        if( m_td )
+        {
+            size_t off = 0;
+            while( sz > 0 )
+            {
+                const auto chunk = std::min( sz, size_t( 64 * 1024 ) );
+                m_td->Queue( [s = src.get(), dst, off, chunk] { HalfConv::FloatToHalf( s + off, dst + off, chunk ); } );
+                off += chunk;
+                sz -= chunk;
+            }
+            m_td->Sync();
+        }
+        else
+        {
+            HalfConv::FloatToHalf( src.get(), dst, sz );
+        }
+        return bmp;
+    };
 
     cmsToneCurve* linear = cmsBuildGamma( nullptr, 1 );
     cmsToneCurve* linear3[3] = { linear, linear, linear };
@@ -758,12 +808,11 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
     {
         profileIn = cmsCreate_sRGBProfile();
     }
-    const auto px = PixelCount( base->Width(), base->Height() );
     const auto spaceProfile = altProfile ? altProfile : profileOut;
     if( !m_cmyk )
     {
         const IccTransform icc( profileIn, spaceProfile );
-        if( !icc.Run( m_td, base->Data(), baseFloat->Data(), px ) )
+        if( !icc.Run( m_td, base->Data(), baseFloat.get(), px ) )
         {
             cmsCloseProfile( profileIn );
             cmsCloseProfile( profileOut );
@@ -778,7 +827,7 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
         auto transform = cmsCreateTransform( profileIn, TYPE_CMYK_8_REV, spaceProfile, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
         if( transform )
         {
-            CmsTransform( m_td, transform, base->Data(), baseFloat->Data(), px );
+            CmsTransform( m_td, transform, base->Data(), baseFloat.get(), px );
             cmsDeleteTransform( transform );
         }
         else
@@ -799,7 +848,7 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
             cmsDeleteTransform( transform );
             transform = cmsCreateTransform( profileSrgb, TYPE_RGBA_8, spaceProfile, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
             CheckPanic( transform, "Failed to create sRGB to HDR transform" );
-            CmsTransform( m_td, transform, base->Data(), baseFloat->Data(), px );
+            CmsTransform( m_td, transform, base->Data(), baseFloat.get(), px );
             cmsDeleteTransform( transform );
             cmsCloseProfile( profileSrgb );
         }
@@ -813,7 +862,7 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
         if( altProfile )
         {
             const IccTransform icc( altProfile, profileOut );
-            if( !icc.RunFloat( m_td, baseFloat->Data(), baseFloat->Data(), px ) )
+            if( !icc.RunFloat( m_td, baseFloat.get(), baseFloat.get(), px ) )
             {
                 mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
             }
@@ -825,9 +874,9 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
 
     if( m_gainMapOffset < 0 )
     {
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
+        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
         finishColor();
-        return std::make_unique<BitmapHdrHalf>( *baseFloat );
+        return toStorage( baseFloat );
     }
 
     fseek( *m_file, m_gainMapOffset, SEEK_SET );
@@ -842,9 +891,9 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
     {
         jpeg_destroy_decompress( &gcinfo );
         delete[] gainMap;
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
+        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
         finishColor();
-        return std::make_unique<BitmapHdrHalf>( *baseFloat );
+        return toStorage( baseFloat );
     }
 
     jpeg_create_decompress( &gcinfo );
@@ -925,9 +974,9 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
         {
             mclog( LogLevel::Warning, "JPEG: No XMP metadata found for gain map" );
             jpeg_destroy_decompress( &gcinfo );
-            if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
+            if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
             finishColor();
-            return std::make_unique<BitmapHdrHalf>( *baseFloat );
+            return toStorage( baseFloat );
         }
 
         auto root = doc->child( "x:xmpmeta" ).child( "rdf:RDF" ).child( "rdf:Description" );
@@ -935,9 +984,9 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
         {
             mclog( LogLevel::Warning, "JPEG: No gain map metadata found in XMP" );
             jpeg_destroy_decompress( &gcinfo );
-            if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
+            if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
             finishColor();
-            return std::make_unique<BitmapHdrHalf>( *baseFloat );
+            return toStorage( baseFloat );
         }
 
         const auto attrGamma = root.attribute( "hdrgm:Gamma" );
@@ -967,9 +1016,9 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
     {
         mclog( LogLevel::Warning, "JPEG: No gain map metadata found" );
         jpeg_destroy_decompress( &gcinfo );
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
+        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
         finishColor();
-        return std::make_unique<BitmapHdrHalf>( *baseFloat );
+        return toStorage( baseFloat );
     }
 
     jpeg_start_decompress( &gcinfo );
@@ -998,30 +1047,30 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
         while( n-- > 0 ) *dstP++ = lut[*src++];
         delete[] gainMap;
 
-        if( gmW != baseFloat->Width() || gmH != baseFloat->Height() )
+        if( gmW != bw || gmH != bh )
         {
-            ResizePlane( m_td, plane, gmW, gmH, baseFloat->Width(), baseFloat->Height() );
+            ResizePlane( m_td, plane, gmW, gmH, bw, bh );
         }
 
-        auto dstG = baseFloat->Data();
-        ApplyGainMapGray( dstG, dstG, plane, PixelCount( baseFloat->Width(), baseFloat->Height() ), ch, m_td );
+        auto dstG = baseFloat.get();
+        ApplyGainMapGray( dstG, dstG, plane, px, ch, m_td );
         delete[] plane;
         finishColor();
-        return std::make_unique<BitmapHdrHalf>( *baseFloat );
+        return toStorage( baseFloat );
     }
 
     if( gmChannels != 3 )
     {
         mclog( LogLevel::Warning, "JPEG: Unsupported gain map format, %d components", gmChannels );
         delete[] gainMap;
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get() );
+        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
         finishColor();
-        return std::make_unique<BitmapHdrHalf>( *baseFloat );
+        return toStorage( baseFloat );
     }
 
-    auto gmFloat = std::make_unique<BitmapHdr>( gmW, gmH, colorspace );
+    std::unique_ptr<float[]> gmFloat( new float[PixelChannelCount( gmW, gmH )] );
 
-    auto dst = gmFloat->Data();
+    auto dst = gmFloat.get();
     auto sz = PixelCount( gmW, gmH );
     float luts[3][256];
     BuildGainMapLut( ch[0], luts[0] );
@@ -1036,20 +1085,20 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
     }
     delete[] gainMap;
 
-    if( gmFloat->Width() != baseFloat->Width() || gmFloat->Height() != baseFloat->Height() )
+    if( gmW != bw || gmH != bh )
     {
-        gmFloat->Resize( baseFloat->Width(), baseFloat->Height(), m_td );
+        gmFloat = ResizeFloatRgba( m_td, gmFloat.get(), gmW, gmH, bw, bh );
     }
 
-    sz = PixelCount( baseFloat->Width(), baseFloat->Height() );
+    sz = px;
 
-    dst = baseFloat->Data();
-    auto gm = gmFloat->Data();
+    dst = baseFloat.get();
+    auto gm = gmFloat.get();
 
     ApplyGainMap( dst, dst, gm, sz, ch, m_td );
 
     finishColor();
-    return std::make_unique<BitmapHdrHalf>( *baseFloat );
+    return toStorage( baseFloat );
 }
 
 // Returns the file position of the MPF TIFF header (first byte after the 'MPF\0' fourcc), or -1.

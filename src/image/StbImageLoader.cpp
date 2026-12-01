@@ -6,10 +6,12 @@
 #define STBI_NO_PNG
 #include <stb_image.h>
 
+#include "contrib/half.hpp"
+
 #include "StbImageLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
+#include "util/HalfConv.hpp"
 #include "util/IccTransform.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
@@ -66,10 +68,11 @@ std::unique_ptr<BitmapHdrHalf> StbImageLoader::LoadHdr( Colorspace colorspace )
     auto data = stbi_loadf_from_file( *m_file, &w, &h, &comp, 4 );
     if( data == nullptr ) return nullptr;
 
-    auto hdr = std::make_unique<BitmapHdr>( w, h, colorspace );
+    auto hdr = std::make_unique<BitmapHdrHalf>( w, h, colorspace );
+    const auto px = (size_t)w * h;
     if( colorspace == Colorspace::BT709 )
     {
-        memcpy( hdr->Data(), data, w * h * 4 * sizeof( float ) );
+        HalfConv::FloatToHalf( data, hdr->Data(), px * 4 );
     }
     else if( colorspace == Colorspace::BT2020 )
     {
@@ -79,13 +82,15 @@ std::unique_ptr<BitmapHdrHalf> StbImageLoader::LoadHdr( Colorspace colorspace )
         auto profileIn = cmsCreateRGBProfile( &white709, &primaries709, linear3 );
         auto profileOut = cmsCreateRGBProfile( &white709, &primaries2020, linear3 );
         const IccTransform icc( profileIn, profileOut );
-        if( !icc.RunFloat( nullptr, data, hdr->Data(), (size_t)w * h ) )
+        if( !icc.RunFloat( nullptr, data, data, px ) )
         {
             Panic( "Failed to create colorspace transform!" );
         }
         cmsCloseProfile( profileIn );
         cmsCloseProfile( profileOut );
         cmsFreeToneCurve( linear );
+
+        HalfConv::FloatToHalf( data, hdr->Data(), px * 4 );
 
         auto ptr = hdr->Data() + 3;
         auto sz = w * h;
@@ -102,5 +107,5 @@ std::unique_ptr<BitmapHdrHalf> StbImageLoader::LoadHdr( Colorspace colorspace )
     }
 
     stbi_image_free( data );
-    return std::make_unique<BitmapHdrHalf>( *hdr );
+    return hdr;
 }

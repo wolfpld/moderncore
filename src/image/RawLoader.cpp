@@ -3,9 +3,10 @@
 #include <libraw.h>
 #include <stdint.h>
 
+#include "contrib/half.hpp"
+
 #include "RawLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Logs.hpp"
@@ -56,7 +57,7 @@ static void PackRgb( const uint8_t* src, uint32_t* dst, size_t count )
     }
 }
 
-static void ExpandMono( const uint16_t* src, float* dst, size_t count )
+static void ExpandMono( const uint16_t* src, half_float::half* dst, size_t count )
 {
     while( count-- )
     {
@@ -66,14 +67,15 @@ static void ExpandMono( const uint16_t* src, float* dst, size_t count )
             const float t = ( v - 0.75f ) * 4.f;
             v *= 1.f + 3.f * t * t;
         }
-        *dst++ = v;
-        *dst++ = v;
-        *dst++ = v;
-        *dst++ = 1.f;
+        const half_float::half h( v );
+        *dst++ = h;
+        *dst++ = h;
+        *dst++ = h;
+        *dst++ = 1;
     }
 }
 
-static void ExpandRgb( const uint16_t* src, float* dst, size_t count )
+static void ExpandRgb( const uint16_t* src, half_float::half* dst, size_t count )
 {
     while( count-- )
     {
@@ -86,10 +88,10 @@ static void ExpandRgb( const uint16_t* src, float* dst, size_t count )
             const float t = ( m - 0.75f ) * 4.f;
             gain = 1.f + 3.f * t * t;
         }
-        *dst++ = r * gain;
-        *dst++ = g * gain;
-        *dst++ = b * gain;
-        *dst++ = 1.f;
+        *dst++ = half_float::half( r * gain );
+        *dst++ = half_float::half( g * gain );
+        *dst++ = half_float::half( b * gain );
+        *dst++ = 1;
     }
 }
 
@@ -185,7 +187,7 @@ std::unique_ptr<BitmapHdrHalf> RawLoader::LoadHdr( Colorspace colorspace )
         return nullptr;
     }
 
-    auto bmp = std::make_unique<BitmapHdr>( img->width, img->height, colorspace );
+    auto bmp = std::make_unique<BitmapHdrHalf>( img->width, img->height, colorspace );
     const uint16_t* src = (const uint16_t*)img->data;
     auto dst = bmp->Data();
     const auto sz = size_t( img->width ) * img->height;
@@ -194,7 +196,7 @@ std::unique_ptr<BitmapHdrHalf> RawLoader::LoadHdr( Colorspace colorspace )
     if( m_td )
     {
         const uint16_t* s = src;
-        float* d = dst;
+        half_float::half* d = dst;
         auto rest = sz;
         while( rest > 0 )
         {
@@ -212,5 +214,5 @@ std::unique_ptr<BitmapHdrHalf> RawLoader::LoadHdr( Colorspace colorspace )
     }
 
     LibRaw::dcraw_clear_mem( img );
-    return std::make_unique<BitmapHdrHalf>( *bmp );
+    return bmp;
 }

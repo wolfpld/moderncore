@@ -5,13 +5,15 @@
 #include <string.h>
 #include <vector>
 
+#include "contrib/half.hpp"
+
 #include "PngLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/Colorspace.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
+#include "util/HalfConv.hpp"
 #include "util/HdrEotf.hpp"
 #include "util/IccTransform.hpp"
 #include "util/Panic.hpp"
@@ -471,7 +473,7 @@ std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
 
         const int orientation = FindPngOrientation( (const uint8_t*)m_buf->data(), m_buf->size() );
         if( orientation ) mclog( LogLevel::Info, "PNG orientation: %d", orientation );
-        auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace, orientation );
+        auto hdr = std::make_unique<BitmapHdrHalf>( width, height, colorspace, orientation );
 
         const size_t rowBytes = png_get_rowbytes( ctx.png, ctx.info );
         std::vector<png_byte> rows( rowBytes * height );
@@ -479,18 +481,6 @@ std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
         for( png_uint_32 y = 0; y < height; y++ )
             rowPtrs[y] = rows.data() + (size_t)y * rowBytes;
         png_read_image( ctx.png, rowPtrs.data() );
-
-        float* dst = hdr->Data();
-        const float inv = outDepth == 16 ? 1.f / 65535.f : 1.f / 255.f;
-        for( png_uint_32 y = 0; y < height; y++ )
-        {
-            png_bytep row = rows.data() + (size_t)y * rowBytes;
-            for( size_t i = 0; i < (size_t)width * 4; i++ )
-            {
-                const png_uint_32 sample = outDepth == 16 ? (uint32_t)( ( row[i * 2] << 8 ) | row[i * 2 + 1] ) : row[i];
-                *dst++ = sample * inv;
-            }
-        }
 
         try
         {
@@ -507,15 +497,9 @@ std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
         auto profileOut = cmsCreateRGBProfile( &white709, dstPrimaries, linear3 );
 
         cmsHPROFILE profileIn = nullptr;
-        if( m_cicpTransfer == 16 )
+        if( m_cicpTransfer == 16 || m_cicpTransfer == 18 )
         {
-            mclog( LogLevel::Info, "PNG HDR: applying PQ transfer function" );
-            LinearizePq( hdr->Data(), PixelCount( width, height ), 1.0f / 203.f );
-        }
-        else if( m_cicpTransfer == 18 )
-        {
-            mclog( LogLevel::Info, "PNG HDR: applying HLG transfer function" );
-            LinearizeHlg( hdr->Data(), PixelCount( width, height ) );
+            mclog( LogLevel::Info, "PNG HDR: applying %s transfer function", m_cicpTransfer == 16 ? "PQ" : "HLG" );
         }
         else
         {
@@ -523,7 +507,7 @@ std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
             if( !profileIn ) profileIn = cmsCreate_sRGBProfile();
         }
 
-        if( !profileIn )
+        if( !profileIn && ( m_cicpTransfer == 16 || m_cicpTransfer == 18 ) )
         {
             // After the HDR EOTF the pixels are linear in whatever primaries cICP declared.
             const cmsCIExyY* srcWhite = m_cicpPrimaries == 11 ? &whiteDciP3 : &white709;
@@ -532,24 +516,57 @@ std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
             else if( m_cicpPrimaries == 11 || m_cicpPrimaries == 12 ) srcPrimaries = &primariesDciP3;
             if( srcPrimaries != dstPrimaries || srcWhite != &white709 ) profileIn = cmsCreateRGBProfile( srcWhite, srcPrimaries, linear3 );
         }
+
+        cmsHTRANSFORM transform = nullptr;
         if( profileIn )
         {
-            auto transform = cmsCreateTransform( profileIn, TYPE_RGBA_FLT, profileOut, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
-            if( transform )
+            transform = cmsCreateTransform( profileIn, TYPE_RGBA_FLT, profileOut, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
+            if( !transform ) mclog( LogLevel::Warning, "PNG HDR colour transform unavailable, left uncorrected" );
+        }
+
+        const float inv = outDepth == 16 ? 1.f / 65535.f : 1.f / 255.f;
+        const auto processChunk = [width, rowBytes, inv, outDepth, transfer = m_cicpTransfer, transform]( const png_byte* src, half_float::half* dst, png_uint_32 rowN )
+        {
+            auto scratch = std::unique_ptr<float[]>( new float[ PixelChannelCount( width, rowN ) ] );
+            auto ptr = scratch.get();
+            for( png_uint_32 y = 0; y < rowN; y++ )
             {
-                CmsTransform( m_td, transform, hdr->Data(), hdr->Data(), PixelCount( width, height ) );
-                cmsDeleteTransform( transform );
+                const png_byte* row = src + (size_t)y * rowBytes;
+                for( size_t i = 0; i < (size_t)width * 4; i++ )
+                {
+                    const png_uint_32 sample = outDepth == 16 ? (uint32_t)( ( row[i * 2] << 8 ) | row[i * 2 + 1] ) : row[i];
+                    *ptr++ = sample * inv;
+                }
+            }
+            if( transfer == 16 ) LinearizePq( scratch.get(), PixelCount( width, rowN ), 1.0f / 203.f );
+            else if( transfer == 18 ) LinearizeHlg( scratch.get(), PixelCount( width, rowN ) );
+            if( transform ) cmsDoTransform( transform, scratch.get(), scratch.get(), PixelCount( width, rowN ) );
+            HalfConv::FloatToHalf( scratch.get(), dst, PixelChannelCount( width, rowN ) );
+        };
+
+        const png_uint_32 chunkRows = std::min<png_uint_32>( height, std::max<png_uint_32>( 1, 16384 / std::max<png_uint_32>( width, 1 ) ) );
+        for( png_uint_32 y = 0; y < height; y += chunkRows )
+        {
+            const png_uint_32 rowN = std::min<png_uint_32>( chunkRows, height - y );
+            const png_byte* src = rows.data() + (size_t)y * rowBytes;
+            half_float::half* dst = hdr->Data() + (size_t)y * width * 4;
+            if( m_td )
+            {
+                m_td->Queue( [processChunk, src, dst, rowN] { processChunk( src, dst, rowN ); } );
             }
             else
             {
-                mclog( LogLevel::Warning, "PNG colour transform unavailable, left uncorrected" );
+                processChunk( src, dst, rowN );
             }
-            cmsCloseProfile( profileIn );
         }
+        if( m_td ) m_td->Sync();
+
+        if( transform ) cmsDeleteTransform( transform );
+        if( profileIn ) cmsCloseProfile( profileIn );
         cmsCloseProfile( profileOut );
         cmsFreeToneCurve( linear );
 
-        return std::make_unique<BitmapHdrHalf>( *hdr );
+        return hdr;
     }
     catch( const PngError& e )
     {

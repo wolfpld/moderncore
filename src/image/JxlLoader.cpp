@@ -5,13 +5,15 @@
 #include <jxl/resizable_parallel_runner.h>
 #include <algorithm>
 
+#include "contrib/half.hpp"
+
 #include "JxlLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdr.hpp"
 #include "util/BitmapHdrHalf.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
+#include "util/PixelBytes.hpp"
 #include "util/TaskDispatch.hpp"
 
 namespace
@@ -110,10 +112,27 @@ std::unique_ptr<BitmapHdrHalf> JxlLoader::LoadHdr( Colorspace colorspace )
 {
     if( !m_dec && !Open() ) return nullptr;
 
-    auto bmp = std::make_unique<BitmapHdr>( m_info.xsize, m_info.ysize, colorspace );
+    CheckPanic( colorspace == Colorspace::BT709 || colorspace == Colorspace::BT2020, "Invalid colorspace" );
 
-    JxlPixelFormat format = { 4, JXL_TYPE_FLOAT, JXL_LITTLE_ENDIAN, 0 };
-    if( JxlDecoderSetImageOutBuffer( m_dec, &format, bmp->Data(), bmp->Width() * bmp->Height() * 4 * sizeof( float ) ) != JXL_DEC_SUCCESS ) return nullptr;
+    auto bmp = std::make_unique<BitmapHdrHalf>( m_info.xsize, m_info.ysize, colorspace );
+
+    // libjxl's default CMS applies intensity_target only to PQ/HLG encodings and leaves relative-luminance
+    // linear output unanchored, so this pass is the sole owner of the 203 cd/m² convention
+    const float floatScale = ( m_info.intensity_target > 255.f ) ? m_info.intensity_target / 203.f : 1.f;
+    const bool directHalf = floatScale == 1.f;
+
+    std::unique_ptr<float[]> tmp;
+    JxlPixelFormat format = { 4, directHalf ? JXL_TYPE_FLOAT16 : JXL_TYPE_FLOAT, JXL_LITTLE_ENDIAN, 0 };
+    const auto channels = PixelChannelCount( m_info.xsize, m_info.ysize );
+    if( directHalf )
+    {
+        if( JxlDecoderSetImageOutBuffer( m_dec, &format, bmp->Data(), channels * sizeof( half_float::half ) ) != JXL_DEC_SUCCESS ) return nullptr;
+    }
+    else
+    {
+        tmp.reset( new float[channels] );
+        if( JxlDecoderSetImageOutBuffer( m_dec, &format, tmp.get(), channels * sizeof( float ) ) != JXL_DEC_SUCCESS ) return nullptr;
+    }
 
     for(;;)
     {
@@ -122,45 +141,44 @@ std::unique_ptr<BitmapHdrHalf> JxlLoader::LoadHdr( Colorspace colorspace )
         if( res == JXL_DEC_SUCCESS || res == JXL_DEC_FULL_IMAGE ) break;
         if( res == JXL_DEC_COLOR_ENCODING )
         {
-            CheckPanic( colorspace == Colorspace::BT709 || colorspace == Colorspace::BT2020, "Invalid colorspace" );
             if( JxlDecoderSetOutputColorProfile( m_dec, colorspace == Colorspace::BT709 ? &bt709 : &bt2020, nullptr, 0 ) != JXL_DEC_SUCCESS ) return nullptr;
         }
     }
 
-    // libjxl's default CMS applies intensity_target only to PQ/HLG encodings and leaves relative-luminance
-    // linear output unanchored, so this pass is the sole owner of the 203 cd/m² convention
-    const float floatScale = ( m_info.intensity_target > 255.f ) ? m_info.intensity_target / 203.f : 1.f;
-    if( floatScale != 1.f )
+    if( !directHalf )
     {
-        const auto scale = [floatScale]( float* p, size_t pixels )
+        const auto scaleStore = [floatScale]( const float* src, half_float::half* dst, size_t pixels )
         {
-            for( size_t i = pixels; i > 0; i--, p += 4 )
+            for( size_t i = pixels; i > 0; i--, src += 4, dst += 4 )
             {
-                p[0] *= floatScale;
-                p[1] *= floatScale;
-                p[2] *= floatScale;
+                dst[0] = half_float::half( src[0] * floatScale );
+                dst[1] = half_float::half( src[1] * floatScale );
+                dst[2] = half_float::half( src[2] * floatScale );
+                dst[3] = half_float::half( src[3] );
             }
         };
-        auto ptr = bmp->Data();
+        auto src = tmp.get();
+        auto dst = bmp->Data();
         size_t sz = size_t( m_info.xsize ) * m_info.ysize;
         if( m_td )
         {
             while( sz > 0 )
             {
                 const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
-                m_td->Queue( [ptr, chunk, scale]{ scale( ptr, chunk ); } );
-                ptr += chunk * 4;
+                m_td->Queue( [src, dst, chunk, scaleStore]{ scaleStore( src, dst, chunk ); } );
+                src += chunk * 4;
+                dst += chunk * 4;
                 sz -= chunk;
             }
             m_td->Sync();
         }
         else
         {
-            scale( ptr, sz );
+            scaleStore( src, dst, sz );
         }
     }
 
-    return std::make_unique<BitmapHdrHalf>( *bmp );
+    return bmp;
 }
 
 bool JxlLoader::Open()

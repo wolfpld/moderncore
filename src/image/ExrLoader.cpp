@@ -9,7 +9,7 @@
 
 #include "ExrLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/Colorspace.hpp"
 #include "util/DataBuffer.hpp"
 #include "util/FileWrapper.hpp"
@@ -160,7 +160,7 @@ std::unique_ptr<Bitmap> ExrLoader::Load()
     }
 }
 
-std::unique_ptr<BitmapHdrHalf> ExrLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdr> ExrLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_exr, "Invalid EXR file" );
     CheckPanic( colorspace == Colorspace::BT709 || colorspace == Colorspace::BT2020, "Invalid colorspace" );
@@ -169,7 +169,7 @@ std::unique_ptr<BitmapHdrHalf> ExrLoader::LoadHdr( Colorspace colorspace )
     auto width = dw.max.x - dw.min.x + 1;
     auto height = dw.max.y - dw.min.y + 1;
 
-    auto bmp = std::make_unique<BitmapHdrHalf>( width, height, colorspace );
+    auto bmp = std::make_unique<BitmapHdr>( width, height, colorspace );
 
     const auto chroma = m_exr->header().findTypedAttribute<OPENEXR_IMF_INTERNAL_NAMESPACE::ChromaticitiesAttribute>( "chromaticities" );
     if( !chroma && colorspace == Colorspace::BT709 )

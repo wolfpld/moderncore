@@ -6,7 +6,7 @@
 #include "image/PngLoader.hpp"
 #include "util/Bitmap.hpp"
 #include "contrib/half.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/Logs.hpp"
 #include "util/MemoryBuffer.hpp"
 #include "util/TaskDispatch.hpp"
@@ -21,7 +21,7 @@ struct ImageProvider::Job
     void* userData;
     Flags flags;
     std::shared_ptr<Bitmap> prepared;
-    std::shared_ptr<BitmapHdrHalf> preparedHdr;
+    std::shared_ptr<BitmapHdr> preparedHdr;
     uint64_t generation = 0;
 };
 
@@ -100,7 +100,7 @@ int64_t ImageProvider::UpdateBitmap( std::shared_ptr<Bitmap> bitmap, uint64_t ge
     return id;
 }
 
-int64_t ImageProvider::UpdateBitmap( std::shared_ptr<BitmapHdrHalf> bitmap, uint64_t generation, Callback callback, void* userData )
+int64_t ImageProvider::UpdateBitmap( std::shared_ptr<BitmapHdr> bitmap, uint64_t generation, Callback callback, void* userData )
 {
     ZoneScoped;
     const auto id = m_nextId++;
@@ -197,7 +197,7 @@ void ImageProvider::Worker()
 
         ZoneScopedN( "Image load" );
         std::unique_ptr<Bitmap> bitmap;
-        std::unique_ptr<BitmapHdrHalf> bitmapHdr;
+        std::unique_ptr<BitmapHdr> bitmapHdr;
         struct timespec mtime = {};
 
         std::unique_ptr<ImageLoader> loader;

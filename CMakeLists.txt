@@ -206,7 +206,6 @@ set(MCOREUTIL_SRC
     src/util/Bitmap.cpp
     src/util/BitmapAnim.cpp
     src/util/BitmapHdr.cpp
-    src/util/BitmapHdrHalf.cpp
     src/util/Callstack.cpp
     src/util/Config.cpp
     src/util/EmbedData.cpp
@@ -627,7 +626,6 @@ if(BUILD_TESTS)
         tests/util/Bitmap.cpp
         tests/util/BitmapAnim.cpp
         tests/util/BitmapHdr.cpp
-        tests/util/BitmapHdrHalf.cpp
         tests/util/Callstack.cpp
         tests/util/Clock.cpp
         tests/util/Config.cpp
@@ -661,6 +659,7 @@ if(BUILD_TESTS)
         Catch2::Catch2WithMain
         ${LZ4_LINK_LIBRARIES}
         ${LCMS_LINK_LIBRARIES}
+        ${EXR_LINK_LIBRARIES}
         ${WAYLAND_SERVER_LINK_LIBRARIES}
     )
     if(NOT BUILD_SHARED_LIBS)
@@ -670,6 +669,7 @@ if(BUILD_TESTS)
     endif()
     target_include_directories(mcoreutil_tests PRIVATE
         ${LZ4_INCLUDE_DIRS}
+        ${EXR_INCLUDE_DIRS}
         ${WAYLAND_SERVER_INCLUDE_DIRS}
     )
 

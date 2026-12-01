@@ -9,7 +9,7 @@
 
 #include "PngLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/Colorspace.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
@@ -417,7 +417,7 @@ bool PngLoader::IsHdr()
     return HasWideGamutIcc();
 }
 
-std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_buf, "Invalid PNG file" );
     QueryHeader();
@@ -473,7 +473,7 @@ std::unique_ptr<BitmapHdrHalf> PngLoader::LoadHdr( Colorspace colorspace )
 
         const int orientation = FindPngOrientation( (const uint8_t*)m_buf->data(), m_buf->size() );
         if( orientation ) mclog( LogLevel::Info, "PNG orientation: %d", orientation );
-        auto hdr = std::make_unique<BitmapHdrHalf>( width, height, colorspace, orientation );
+        auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace, orientation );
 
         const size_t rowBytes = png_get_rowbytes( ctx.png, ctx.info );
         std::vector<png_byte> rows( rowBytes * height );

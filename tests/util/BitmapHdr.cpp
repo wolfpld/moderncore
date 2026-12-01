@@ -1,9 +1,9 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 #include <contrib/half.hpp>
+#include <ImfRgbaFile.h>
 #include <src/util/Bitmap.hpp>
 #include <src/util/BitmapHdr.hpp>
-#include <src/util/BitmapHdrHalf.hpp>
 #include <src/util/TaskDispatch.hpp>
 #include <src/util/Tonemapper.hpp>
 #include <array>
@@ -15,7 +15,7 @@ namespace
 
 void SetPixel( BitmapHdr& bmp, uint32_t x, uint32_t y, float r, float g, float b, float a )
 {
-    float* p = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
+    half_float::half* p = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
     p[0] = r;
     p[1] = g;
     p[2] = b;
@@ -24,8 +24,8 @@ void SetPixel( BitmapHdr& bmp, uint32_t x, uint32_t y, float r, float g, float b
 
 std::array<float, 4> GetPixel( const BitmapHdr& bmp, uint32_t x, uint32_t y )
 {
-    const float* p = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
-    return { p[0], p[1], p[2], p[3] };
+    const half_float::half* p = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
+    return { float( p[0] ), float( p[1] ), float( p[2] ), float( p[3] ) };
 }
 
 // Distinct color per pixel so flips/rotations are detectable
@@ -85,65 +85,6 @@ TEST_CASE( "BitmapHdr constructor and accessors", "[bitmaphdr]" )
         BitmapHdr bmp( 2, 2, Colorspace::BT2020 );
         REQUIRE( bmp.GetColorspace() == Colorspace::BT2020 );
         REQUIRE( bmp.Orientation() == 0 );
-    }
-
-    SECTION( "Conversion from BitmapHdrHalf" )
-    {
-        BitmapHdrHalf half( 3, 2, Colorspace::BT2020, 6 );
-        for( uint32_t y = 0; y < 2; y++ )
-        {
-            for( uint32_t x = 0; x < 3; x++ )
-            {
-                half_float::half* p = half.Data() + ( size_t( y ) * 3 + x ) * 4;
-                p[0] = ( x + 1 ) * 0.25f;
-                p[1] = ( y + 1 ) * 0.125f;
-                p[2] = ( x + y + 1 ) * 0.03125f;
-                p[3] = 1.0f;
-            }
-        }
-
-        BitmapHdr bmp( half );
-        REQUIRE( bmp.Width() == 3 );
-        REQUIRE( bmp.Height() == 2 );
-        REQUIRE( bmp.GetColorspace() == Colorspace::BT2020 );
-        REQUIRE( bmp.Orientation() == 6 );
-
-        for( uint32_t y = 0; y < 2; y++ )
-        {
-            for( uint32_t x = 0; x < 3; x++ )
-            {
-                const auto px = GetPixel( bmp, x, y );
-                REQUIRE( px[0] == Catch::Approx( ( x + 1 ) * 0.25f ).margin( 0.01f ) );
-                REQUIRE( px[1] == Catch::Approx( ( y + 1 ) * 0.125f ).margin( 0.01f ) );
-                REQUIRE( px[2] == Catch::Approx( ( x + y + 1 ) * 0.03125f ).margin( 0.01f ) );
-                REQUIRE( px[3] == Catch::Approx( 1.0f ).margin( 0.01f ) );
-            }
-        }
-    }
-
-    SECTION( "Conversion of a 7x1 bitmap exercises the scalar tail" )
-    {
-        BitmapHdrHalf half( 7, 1, Colorspace::BT709 );
-        for( uint32_t i = 0; i < 7 * 4; i++ )
-        {
-            half.Data()[i] = ( i % 4 == 3 ) ? 1.0f : 0.25f;
-        }
-
-        BitmapHdr bmp( half );
-        REQUIRE( bmp.Width() == 7 );
-        REQUIRE( bmp.Height() == 1 );
-
-        for( uint32_t i = 0; i < 7 * 4; i++ )
-        {
-            if( i % 4 == 3 )
-            {
-                REQUIRE( bmp.Data()[i] == Catch::Approx( 1.0f ).margin( 0.01f ) );
-            }
-            else
-            {
-                REQUIRE( bmp.Data()[i] == Catch::Approx( 0.25f ).margin( 0.01f ) );
-            }
-        }
     }
 }
 
@@ -610,11 +551,136 @@ TEST_CASE( "BitmapHdr tonemap", "[bitmaphdr][tonemap]" )
     }
 }
 
+TEST_CASE( "BitmapHdr fill black", "[bitmaphdr][fill]" )
+{
+    SECTION( "FillBlack zeroes RGB and sets alpha to one" )
+    {
+        BitmapHdr bmp( 4, 4, Colorspace::BT709 );
+        FillSolid( bmp, 0.5f, 0.5f, 0.5f, 0.5f );
+
+        bmp.FillBlack( 1, 1, 2, 2 );
+
+        for( uint32_t y = 0; y < 4; y++ )
+        {
+            for( uint32_t x = 0; x < 4; x++ )
+            {
+                const half_float::half* p = bmp.Data() + ( size_t( y ) * 4 + x ) * 4;
+                if( x >= 1 && x <= 2 && y >= 1 && y <= 2 )
+                {
+                    REQUIRE( float( p[0] ) == Catch::Approx( 0.0f ) );
+                    REQUIRE( float( p[1] ) == Catch::Approx( 0.0f ) );
+                    REQUIRE( float( p[2] ) == Catch::Approx( 0.0f ) );
+                    REQUIRE( float( p[3] ) == Catch::Approx( 1.0f ) );
+                }
+                else
+                {
+                    REQUIRE( float( p[0] ) == Catch::Approx( 0.5f ) );
+                    REQUIRE( float( p[3] ) == Catch::Approx( 0.5f ) );
+                }
+            }
+        }
+    }
+
+    SECTION( "FillBlack entire image" )
+    {
+        BitmapHdr bmp( 3, 3, Colorspace::BT709 );
+        FillSolid( bmp, 0.3f, 0.3f, 0.3f, 0.3f );
+
+        bmp.FillBlack( 0, 0, 3, 3 );
+        VerifySolid( bmp, 0.0f, 0.0f, 0.0f, 1.0f );
+    }
+}
+
+TEST_CASE( "BitmapHdr save exr", "[bitmaphdr][exr]" )
+{
+    SECTION( "SaveExr to path writes a valid EXR file" )
+    {
+        BitmapHdr bmp( 4, 4, Colorspace::BT709 );
+        FillSolid( bmp, 0.25f, 0.5f, 0.75f );
+        auto tempFile = TempFile::createEmpty();
+
+        REQUIRE( bmp.SaveExr( tempFile.path() ) == true );
+        REQUIRE( tempFile.size() > 0 );
+
+        char magic[4] = { 0, 0, 0, 0 };
+        FILE* f = fopen( tempFile.path(), "rb" );
+        REQUIRE( f != nullptr );
+        REQUIRE( fread( magic, 1, 4, f ) == 4 );
+        fclose( f );
+
+        REQUIRE( magic[0] == '\x76' );
+        REQUIRE( magic[1] == '\x2f' );
+        REQUIRE( magic[2] == '\x31' );
+        REQUIRE( magic[3] == '\x01' );
+    }
+
+    SECTION( "SaveExr to fd writes a valid EXR file" )
+    {
+        BitmapHdr bmp( 3, 3, Colorspace::BT2020 );
+        FillSolid( bmp, 0.2f, 0.4f, 0.6f );
+        auto tempFile = TempFile::createEmpty();
+
+        FILE* f = fopen( tempFile.path(), "wb" );
+        REQUIRE( f != nullptr );
+        REQUIRE( bmp.SaveExr( fileno( f ) ) == true );
+        fclose( f );
+
+        REQUIRE( tempFile.size() > 0 );
+        char magic[4] = { 0, 0, 0, 0 };
+        FILE* r = fopen( tempFile.path(), "rb" );
+        REQUIRE( r != nullptr );
+        REQUIRE( fread( magic, 1, 4, r ) == 4 );
+        fclose( r );
+
+        REQUIRE( magic[0] == '\x76' );
+        REQUIRE( magic[1] == '\x2f' );
+        REQUIRE( magic[2] == '\x31' );
+        REQUIRE( magic[3] == '\x01' );
+    }
+
+    SECTION( "SaveExr round-trips through OpenEXR half storage" )
+    {
+        BitmapHdr bmp( 2, 2, Colorspace::BT709 );
+        SetPixel( bmp, 0, 0, 1.5f, 0.25f, 8.0f, 1.0f );
+        auto tempFile = TempFile::createEmpty();
+        REQUIRE( bmp.SaveExr( tempFile.path() ) == true );
+
+        Imf::RgbaInputFile in( tempFile.path() );
+        auto dw = in.dataWindow();
+        REQUIRE( dw.max.x - dw.min.x + 1 == 2 );
+        REQUIRE( dw.max.y - dw.min.y + 1 == 2 );
+        std::vector<Imf::Rgba> px( 4 );
+        in.setFrameBuffer( px.data() - dw.min.x - dw.min.y * 2, 1, 2 );
+        in.readPixels( dw.min.y, dw.max.y );
+        REQUIRE( float( px[0].r ) == Catch::Approx( 1.5f ) );
+        REQUIRE( float( px[0].g ) == Catch::Approx( 0.25f ) );
+        REQUIRE( float( px[0].b ) == Catch::Approx( 8.0f ) );
+    }
+
+    SECTION( "SaveExr to unwritable path returns false" )
+    {
+        BitmapHdr bmp( 2, 2, Colorspace::BT709 );
+        REQUIRE( bmp.SaveExr( "/nonexistent_dir_mcore/file.exr" ) == false );
+    }
+
+    SECTION( "SaveExr to invalid fd returns false" )
+    {
+        BitmapHdr bmp( 2, 2, Colorspace::BT709 );
+        REQUIRE( bmp.SaveExr( -1 ) == false );
+    }
+}
+
 TEST_CASE( "BitmapHdr panic paths abort", "[bitmaphdr][panic]" )
 {
     SECTION( "Crop out of bounds" )
     {
         BitmapHdr bmp( 3, 3, Colorspace::BT709 );
         REQUIRE_ABORTS( bmp.Crop( 2, 2, 2, 2 ) );
+    }
+
+    SECTION( "FillBlack out of bounds" )
+    {
+        BitmapHdr bmp( 3, 3, Colorspace::BT709 );
+        REQUIRE_ABORTS( bmp.FillBlack( 2, 2, 2, 2 ) );
     }
 }

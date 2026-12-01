@@ -11,7 +11,7 @@
 #include <vector>
 
 class Bitmap;
-class BitmapHdrHalf;
+class BitmapHdr;
 class DataBuffer;
 class TaskDispatch;
 
@@ -33,7 +33,7 @@ public:
     struct ReturnData
     {
         std::shared_ptr<Bitmap> bitmap;
-        std::shared_ptr<BitmapHdrHalf> bitmapHdr;
+        std::shared_ptr<BitmapHdr> bitmapHdr;
         std::string origin;
         Flags flags;
         struct timespec mtime;
@@ -49,7 +49,7 @@ public:
     int64_t LoadImage( int fd, bool hdr, Callback callback, void* userData, const char* origin, Flags flags = {} );
 
     int64_t UpdateBitmap( std::shared_ptr<Bitmap> bitmap, uint64_t generation, Callback callback, void* userData );
-    int64_t UpdateBitmap( std::shared_ptr<BitmapHdrHalf> bitmap, uint64_t generation, Callback callback, void* userData );
+    int64_t UpdateBitmap( std::shared_ptr<BitmapHdr> bitmap, uint64_t generation, Callback callback, void* userData );
 
     void Cancel( int64_t id );
     void CancelAll();

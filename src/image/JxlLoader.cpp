@@ -9,7 +9,7 @@
 
 #include "JxlLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
@@ -108,13 +108,13 @@ std::unique_ptr<Bitmap> JxlLoader::Load()
     return bmp;
 }
 
-std::unique_ptr<BitmapHdrHalf> JxlLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdr> JxlLoader::LoadHdr( Colorspace colorspace )
 {
     if( !m_dec && !Open() ) return nullptr;
 
     CheckPanic( colorspace == Colorspace::BT709 || colorspace == Colorspace::BT2020, "Invalid colorspace" );
 
-    auto bmp = std::make_unique<BitmapHdrHalf>( m_info.xsize, m_info.ysize, colorspace );
+    auto bmp = std::make_unique<BitmapHdr>( m_info.xsize, m_info.ysize, colorspace );
 
     // libjxl's default CMS applies intensity_target only to PQ/HLG encodings and leaves relative-luminance
     // linear output unanchored, so this pass is the sole owner of the 203 cd/m² convention

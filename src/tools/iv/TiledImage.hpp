@@ -13,7 +13,7 @@
 #include "shader/TiledGeometry.h"
 
 class Bitmap;
-class BitmapHdrHalf;
+class BitmapHdr;
 class GarbageChute;
 class TaskDispatch;
 class VlkBuffer;
@@ -34,13 +34,13 @@ public:
     static constexpr float lodBias = -1.0f;
 
     TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<Bitmap>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td = nullptr );
-    TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdrHalf>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td = nullptr );
+    TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdr>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td = nullptr );
     ~TiledImage() override;
     NoCopy( TiledImage );
 
     [[nodiscard]] VkFormat Format() const override { return m_format; }
     std::shared_ptr<Bitmap> ReadbackSdr( VlkDevice& device ) const override;
-    std::shared_ptr<BitmapHdrHalf> ReadbackHdr( VlkDevice& device ) const override;
+    std::shared_ptr<BitmapHdr> ReadbackHdr( VlkDevice& device ) const override;
 
     void Prepare( const Vector2<float>& origin, float scale, const VkExtent2D& extent );
     void Render( VlkCommandBuffer& cmdbuf, const VkExtent2D& extent, const Vector2<float>& origin, float scale, float div, bool filteredNearest, VlkSampler& samplerLinear, VlkSampler& samplerNearest );
@@ -103,9 +103,9 @@ private:
     GarbageChute& m_garbage;
 
     std::shared_ptr<Bitmap> m_sdr;
-    std::shared_ptr<BitmapHdrHalf> m_hdr;
+    std::shared_ptr<BitmapHdr> m_hdr;
     std::vector<std::unique_ptr<Bitmap>> m_sdrPyr;
-    std::vector<std::unique_ptr<BitmapHdrHalf>> m_hdrPyr;
+    std::vector<std::unique_ptr<BitmapHdr>> m_hdrPyr;
 
     VkFormat m_format;
     uint32_t m_bppTexture;

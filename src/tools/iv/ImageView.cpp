@@ -8,7 +8,7 @@
 #include "TextureFormats.hpp"
 #include "Selection.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/EmbedData.hpp"
 #include "util/Logs.hpp"
 #include "vulkan/VlkBuffer.hpp"
@@ -368,7 +368,7 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>&
     return texture;
 }
 
-std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHdrHalf>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration )
+std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration )
 {
     if( expectedGeneration != anyGeneration && expectedGeneration != ModelGeneration() )
     {

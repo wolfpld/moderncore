@@ -4,7 +4,7 @@
 
 #include "image/ImageLoader.hpp"
 #include "util/Ansi.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/Home.hpp"
 #include "util/Logs.hpp"
 #include "util/Panic.hpp"

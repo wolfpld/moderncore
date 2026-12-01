@@ -23,7 +23,7 @@
 #include "image/ImageLoader.hpp"
 #include "image/vector/SvgImage.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/Config.hpp"
 #include "util/EmbedData.hpp"
 #include "util/Filesystem.hpp"
@@ -1007,7 +1007,7 @@ void Viewport::CutSelection()
     const auto sel = m_clipboardClip;
 
     std::shared_ptr<Bitmap> cutSdr;
-    std::shared_ptr<BitmapHdrHalf> cutHdr;
+    std::shared_ptr<BitmapHdr> cutHdr;
     if( m_clipboard->Format() == SdrFormat )
     {
         cutSdr = m_clipboard->ReadbackSdr( *m_device );

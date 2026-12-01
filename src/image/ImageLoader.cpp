@@ -63,7 +63,7 @@ std::unique_ptr<BitmapAnim> ImageLoader::LoadAnim()
     return nullptr;
 }
 
-std::unique_ptr<BitmapHdrHalf> ImageLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdr> ImageLoader::LoadHdr( Colorspace colorspace )
 {
     return nullptr;
 }

@@ -20,7 +20,7 @@
 #include "util/Bitmap.hpp"
 #include "util/BitmapAnim.hpp"
 #include "contrib/half.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/Callstack.hpp"
 #include "util/Home.hpp"
 #include "util/Logs.hpp"

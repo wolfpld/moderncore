@@ -9,7 +9,7 @@
 #include "util/Vector2.hpp"
 
 class Bitmap;
-class BitmapHdrHalf;
+class BitmapHdr;
 class GarbageChute;
 class ImageModel;
 class MipGen;
@@ -47,7 +47,7 @@ public:
     void Resize( const VkExtent2D& extent );
 
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );      // call with no lock
-    std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<BitmapHdrHalf>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );   // call with no lock
+    std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );   // call with no lock
     void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap );               // call with no lock
     std::shared_ptr<ImageModel> GetImage();
     std::pair<std::shared_ptr<ImageModel>, uint64_t> SnapshotModel();

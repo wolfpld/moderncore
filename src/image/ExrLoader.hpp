@@ -32,7 +32,7 @@ public:
     [[nodiscard]] bool IsHdr() override { return true; }
 
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
-    [[nodiscard]] std::unique_ptr<BitmapHdrHalf> LoadHdr( Colorspace colorspace ) override;
+    [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
 
 private:
     std::unique_ptr<OPENEXR_IMF_INTERNAL_NAMESPACE::IStream> m_stream;

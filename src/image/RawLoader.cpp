@@ -7,7 +7,7 @@
 
 #include "RawLoader.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Logs.hpp"
 #include "util/Panic.hpp"
@@ -162,7 +162,7 @@ std::unique_ptr<Bitmap> RawLoader::Load()
     return bmp;
 }
 
-std::unique_ptr<BitmapHdrHalf> RawLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdr> RawLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_valid, "Invalid RAW file" );
 
@@ -187,7 +187,7 @@ std::unique_ptr<BitmapHdrHalf> RawLoader::LoadHdr( Colorspace colorspace )
         return nullptr;
     }
 
-    auto bmp = std::make_unique<BitmapHdrHalf>( img->width, img->height, colorspace );
+    auto bmp = std::make_unique<BitmapHdr>( img->width, img->height, colorspace );
     const uint16_t* src = (const uint16_t*)img->data;
     auto dst = bmp->Data();
     const auto sz = size_t( img->width ) * img->height;

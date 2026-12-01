@@ -11,7 +11,6 @@
 #include "util/Alloca.h"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
-#include "util/BitmapHdrHalf.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/HalfConv.hpp"
@@ -233,11 +232,11 @@ std::unique_ptr<Bitmap> HeifLoader::Load()
         }
         else
         {
-            auto tmp = std::make_unique<BitmapHdr>( m_width, m_height, Colorspace::BT709 );
-            LoadYCbCr( tmp->Data(), m_width * m_height, 0 );
-            ConvertYCbCrToRGB( tmp->Data(), m_width * m_height );
-            if( m_identityTransform ) QuantizeRgba( tmp->Data(), (uint8_t*)out, m_width * m_height );
-            else if( !m_fast || !m_fast->RunCodedToU8( nullptr, tmp->Data(), (uint8_t*)out, m_width * m_height ) ) cmsDoTransform( m_transform, tmp->Data(), out, m_width * m_height );
+            auto tmp = std::unique_ptr<float[]>( new float[ (size_t)m_width * m_height * 4 ] );
+            LoadYCbCr( tmp.get(), m_width * m_height, 0 );
+            ConvertYCbCrToRGB( tmp.get(), m_width * m_height );
+            if( m_identityTransform ) QuantizeRgba( tmp.get(), (uint8_t*)out, m_width * m_height );
+            else if( !m_fast || !m_fast->RunCodedToU8( nullptr, tmp.get(), (uint8_t*)out, m_width * m_height ) ) cmsDoTransform( m_transform, tmp.get(), out, m_width * m_height );
         }
 
         return bmp;
@@ -272,18 +271,18 @@ std::unique_ptr<Bitmap> HeifLoader::Load()
         }
         else
         {
-            std::unique_ptr<BitmapHdrHalf> hdr = LoadHdr( Colorspace::BT709 );
+            std::unique_ptr<BitmapHdr> hdr = LoadHdr( Colorspace::BT709 );
             return hdr ? hdr->Tonemap( m_tonemap ) : nullptr;
         }
     }
 }
 
-std::unique_ptr<BitmapHdrHalf> HeifLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdr> HeifLoader::LoadHdr( Colorspace colorspace )
 {
     if( !m_opened && !Open() ) return nullptr;
     if( !SetupDecode( true, colorspace ) ) return nullptr;
 
-    auto bmp = std::make_unique<BitmapHdrHalf>( m_width, m_height, colorspace );
+    auto bmp = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
     size_t offset = 0;
     size_t sz = m_width * m_height;
     while( sz > 0 )

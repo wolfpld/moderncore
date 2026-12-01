@@ -11,7 +11,7 @@
 #include "vulkan/VlkSemaphore.hpp"
 #include "vulkan/VlkStagingRing.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/Logs.hpp"
 #include "util/Panic.hpp"
 #include "vulkan/VlkBuffer.hpp"
@@ -352,14 +352,14 @@ Texture::Texture( VlkDevice& device, const Bitmap& bitmap, VkFormat format, bool
     }
 }
 
-Texture::Texture( VlkDevice& device, const BitmapHdrHalf& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td, MipGen* mipGen )
+Texture::Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td, MipGen* mipGen )
     : m_format( format )
     , m_width( bitmap.Width() )
     , m_height( bitmap.Height() )
 {
     ZoneScoped;
 
-    CheckPanic( format == VK_FORMAT_R16G16B16A16_SFLOAT, "BitmapHdrHalf uploads require VK_FORMAT_R16G16B16A16_SFLOAT" );
+    CheckPanic( format == VK_FORMAT_R16G16B16A16_SFLOAT, "BitmapHdr uploads require VK_FORMAT_R16G16B16A16_SFLOAT" );
     const auto mipChain = GetMipChain( mips, bitmap.Width(), bitmap.Height(), 8 );
     const auto mipLevels = (uint32_t)mipChain.size();
     const auto hostImageCopy = device.UseHostImageCopy();
@@ -377,12 +377,12 @@ Texture::Texture( VlkDevice& device, const BitmapHdrHalf& bitmap, VkFormat forma
         }
         else
         {
-            HostCopy( device, *m_image, mipChain, std::unique_ptr<BitmapHdrHalf>(), &bitmap, td );
+            HostCopy( device, *m_image, mipChain, std::unique_ptr<BitmapHdr>(), &bitmap, td );
         }
     }
     else
     {
-        Upload( device, mipChain, 8, &bitmap, std::unique_ptr<BitmapHdrHalf>(), td, fencesOut, mipGen );
+        Upload( device, mipChain, 8, &bitmap, std::unique_ptr<BitmapHdr>(), td, fencesOut, mipGen );
     }
 }
 
@@ -408,7 +408,7 @@ std::shared_ptr<Bitmap> Texture::ReadbackSdr( VlkDevice& device ) const
     return ret;
 }
 
-std::shared_ptr<BitmapHdrHalf> Texture::ReadbackHdr( VlkDevice& device ) const
+std::shared_ptr<BitmapHdr> Texture::ReadbackHdr( VlkDevice& device ) const
 {
     ZoneScoped;
     CheckPanic( m_format == VK_FORMAT_R16G16B16A16_SFLOAT, "Texture format must be VK_FORMAT_R16G16B16A16_SFLOAT." );
@@ -416,7 +416,7 @@ std::shared_ptr<BitmapHdrHalf> Texture::ReadbackHdr( VlkDevice& device ) const
     const auto bufSize = m_width * m_height * 8;
     const auto hostImageCopy = device.UseHostImageCopy();
 
-    auto ret = std::make_shared<BitmapHdrHalf>( m_width, m_height, Colorspace::BT2020 );
+    auto ret = std::make_shared<BitmapHdr>( m_width, m_height, Colorspace::BT2020 );
     if( hostImageCopy )
     {
         ReadbackHost( device, ret, *m_image );

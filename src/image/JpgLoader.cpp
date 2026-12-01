@@ -13,7 +13,7 @@
 #include "JpgLoader.hpp"
 #include "util/Colorspace.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/EmbedData.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/HalfConv.hpp"
@@ -748,7 +748,7 @@ static bool ProbeAlternateSpace( FILE* file, int offset, cmsHPROFILE& altProfile
     return altProfile != nullptr;
 }
 
-std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
 {
     if( !IsHdr() ) return nullptr;
 
@@ -766,9 +766,9 @@ std::unique_ptr<BitmapHdrHalf> JpgLoader::LoadHdr( Colorspace colorspace )
     const auto px = PixelCount( bw, bh );
     std::unique_ptr<float[]> baseFloat( new float[px * 4] );
 
-    const auto toStorage = [this, bw, bh, colorspace]( const std::unique_ptr<float[]>& src ) -> std::unique_ptr<BitmapHdrHalf>
+    const auto toStorage = [this, bw, bh, colorspace]( const std::unique_ptr<float[]>& src ) -> std::unique_ptr<BitmapHdr>
     {
-        auto bmp = std::make_unique<BitmapHdrHalf>( bw, bh, colorspace, m_orientation );
+        auto bmp = std::make_unique<BitmapHdr>( bw, bh, colorspace, m_orientation );
         auto dst = bmp->Data();
         size_t sz = PixelChannelCount( bw, bh );
         if( m_td )

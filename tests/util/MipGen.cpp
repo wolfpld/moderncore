@@ -1,4 +1,5 @@
 #include <catch2/catch_all.hpp>
+#include <contrib/half.hpp>
 #include <src/util/BitmapHdr.hpp>
 #include <src/util/Colorspace.hpp>
 #include <src/vulkan/shader/MipGenWeights.h>
@@ -75,7 +76,7 @@ void DownscaleRef( const BitmapHdr& src, uint32_t dw, uint32_t dh, std::vector<f
                 for( const Tap& xt : xTaps )
                 {
                     const int sx = std::min( std::max( xt.idx, 0 ), int( sw ) - 1 );
-                    const float* p = src.Data() + ( size_t( sy ) * sw + sx ) * 4;
+                    const half_float::half* p = src.Data() + ( size_t( sy ) * sw + sx ) * 4;
                     const float a = p[3];
                     for( int c = 0; c < 3; c++ ) row[c] += xt.w * ( p[c] * a );
                     row[3] += xt.w * a;
@@ -100,7 +101,7 @@ void DownscaleRef( const BitmapHdr& src, uint32_t dw, uint32_t dh, std::vector<f
 
 [[nodiscard]] float Tolerance( float alpha )
 {
-    return 2e-6f / std::max( alpha, 0.01f );
+    return 2e-3f / std::max( alpha, 0.01f );
 }
 
 struct Fixture
@@ -127,14 +128,15 @@ void RunParity( const Fixture& fx )
         for( uint32_t x = 0; x < fx.dw; x++ )
         {
             const float* a = ref.data() + ( size_t( y ) * fx.dw + x ) * 4;
-            const float* b = resized->Data() + ( size_t( y ) * fx.dw + x ) * 4;
-            const float tolA = 2e-6f;
+            const half_float::half* b = resized->Data() + ( size_t( y ) * fx.dw + x ) * 4;
+            const float bA = float( b[3] );
+            const float tolA = 2e-3f;
             INFO( "pixel " << x << "," << y << " src " << fx.sw << "x" << fx.sh
                 << " -> " << fx.dw << "x" << fx.dh );
 
-            REQUIRE( std::abs( a[3] - b[3] ) <= tolA );
-            const float tolRGB = std::max( Tolerance( a[3] ), Tolerance( b[3] ) );
-            for( int c = 0; c < 3; c++ ) REQUIRE( std::abs( a[c] - b[c] ) <= tolRGB );
+            REQUIRE( std::abs( a[3] - bA ) <= tolA );
+            const float tolRGB = std::max( Tolerance( a[3] ), Tolerance( bA ) );
+            for( int c = 0; c < 3; c++ ) REQUIRE( std::abs( a[c] - float( b[c] ) ) <= tolRGB );
         }
     }
 }
@@ -145,7 +147,7 @@ void FillGradient( BitmapHdr& bmp )
     {
         for( uint32_t x = 0; x < bmp.Width(); x++ )
         {
-            float* d = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
+            half_float::half* d = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
             d[0] = float( x ) / float( std::max( 1u, bmp.Width() - 1 ) );
             d[1] = float( y ) / float( std::max( 1u, bmp.Height() - 1 ) );
             d[2] = 0.5f;
@@ -160,7 +162,7 @@ void FillDeltas( BitmapHdr& bmp )
     {
         for( uint32_t x = 0; x < bmp.Width(); x++ )
         {
-            float* d = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
+            half_float::half* d = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
             const bool spike = ( x % 7 == 3 ) && ( y % 5 == 2 );
             d[0] = spike ? 1.0f : 0.125f;
             d[1] = spike ? 0.25f : 0.5f;
@@ -176,7 +178,7 @@ void FillAlphaRamp( BitmapHdr& bmp )
     {
         for( uint32_t x = 0; x < bmp.Width(); x++ )
         {
-            float* d = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
+            half_float::half* d = bmp.Data() + ( size_t( y ) * bmp.Width() + x ) * 4;
             const float t = float( x ) / float( std::max( 1u, bmp.Width() - 1 ) );
             const float a = t <= 0.5f ? 1.0f : std::max( 0.0f, 1.0f - 2.0f * ( t - 0.5f ) );
             d[0] = 0.9f;

@@ -15,7 +15,7 @@
 #include "shader/TiledPqFrag.hpp"
 #include "shader/TiledVert.hpp"
 #include "util/Bitmap.hpp"
-#include "util/BitmapHdrHalf.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/EmbedData.hpp"
 #include "util/TaskDispatch.hpp"
 #include "util/Logs.hpp"
@@ -96,7 +96,7 @@ TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::sha
     mclog( LogLevel::Debug, "TiledImage SDR: %ux%u, %u levels", m_w[0], m_h[0], m_levels );
 }
 
-TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdrHalf>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td )
+TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::shared_ptr<BitmapHdr>& bitmap, VkFormat format, uint64_t budgetBytes, VkFormat targetFormat, TaskDispatch* td )
     : m_device( device )
     , m_garbage( garbage )
     , m_hdr( bitmap )
@@ -166,7 +166,7 @@ void TiledImage::BuildPyramid( TaskDispatch* td )
     }
     else
     {
-        const BitmapHdrHalf* prev = first == 1 ? m_hdr.get() : m_hdrPyr[first - 1].get();
+        const BitmapHdr* prev = first == 1 ? m_hdr.get() : m_hdrPyr[first - 1].get();
         for( uint32_t l = first; l < m_levels; l++ )
         {
             m_hdrPyr[l] = prev->ResizeNew( m_w[l], m_h[l], td );
@@ -204,7 +204,7 @@ uint32_t TiledImage::BuildPyramidGpu()
         for( uint32_t l = 1; l <= n; l++ )
         {
             if( m_sdr ) m_sdrPyr[t + l] = std::make_unique<Bitmap>( m_w[t + l], m_h[t + l] );
-            else m_hdrPyr[t + l] = std::make_unique<BitmapHdrHalf>( m_w[t + l], m_h[t + l], m_hdr->GetColorspace() );
+            else m_hdrPyr[t + l] = std::make_unique<BitmapHdr>( m_w[t + l], m_h[t + l], m_hdr->GetColorspace() );
             dstPlanes[l - 1] = planePtr( t + l );
             dstW[l - 1] = m_w[t + l];
             dstH[l - 1] = m_h[t + l];
@@ -844,10 +844,10 @@ std::shared_ptr<Bitmap> TiledImage::ReadbackSdr( VlkDevice& device ) const
     return bmp;
 }
 
-std::shared_ptr<BitmapHdrHalf> TiledImage::ReadbackHdr( VlkDevice& device ) const
+std::shared_ptr<BitmapHdr> TiledImage::ReadbackHdr( VlkDevice& device ) const
 {
     CheckPanic( m_hdr, "Tiled image must be HDR." );
-    auto out = std::make_shared<BitmapHdrHalf>( m_hdr->Width(), m_hdr->Height(), m_hdr->GetColorspace(), m_hdr->Orientation() );
+    auto out = std::make_shared<BitmapHdr>( m_hdr->Width(), m_hdr->Height(), m_hdr->GetColorspace(), m_hdr->Orientation() );
     memcpy( out->Data(), m_hdr->Data(), size_t( m_w[0] ) * m_h[0] * 8 );
     return out;
 }

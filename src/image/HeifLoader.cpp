@@ -14,6 +14,7 @@
 #include "util/BitmapHdrHalf.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
+#include "util/HalfConv.hpp"
 #include "util/HdrEotf.hpp"
 #include "util/Panic.hpp"
 #include "util/Simd.hpp"
@@ -282,34 +283,28 @@ std::unique_ptr<BitmapHdrHalf> HeifLoader::LoadHdr( Colorspace colorspace )
     if( !m_opened && !Open() ) return nullptr;
     if( !SetupDecode( true, colorspace ) ) return nullptr;
 
-    auto bmp = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
-    if( m_td )
+    auto bmp = std::make_unique<BitmapHdrHalf>( m_width, m_height, colorspace );
+    size_t offset = 0;
+    size_t sz = m_width * m_height;
+    while( sz > 0 )
     {
-        auto ptr = bmp->Data();
-        size_t offset = 0;
-        size_t sz = m_width * m_height;
-        while( sz > 0 )
-        {
-            const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
-            m_td->Queue( [this, ptr, chunk, offset] {
-                LoadYCbCr( ptr, chunk, offset );
-                ConvertYCbCrToRGB( ptr, chunk );
-                TransformAndTransfer( ptr, chunk, offset );
-            } );
-            ptr += chunk * 4;
-            sz -= chunk;
-            offset += chunk;
-        }
-        m_td->Sync();
+        const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
+        auto dst = bmp->Data() + offset * 4;
+        const auto work = [this, dst, chunk, offset] {
+            auto scratch = std::unique_ptr<float[]>( new float[ chunk * 4 ] );
+            LoadYCbCr( scratch.get(), chunk, offset );
+            ConvertYCbCrToRGB( scratch.get(), chunk );
+            TransformAndTransfer( scratch.get(), chunk, offset );
+            HalfConv::FloatToHalf( scratch.get(), dst, chunk * 4 );
+        };
+        if( m_td ) m_td->Queue( work );
+        else work();
+        sz -= chunk;
+        offset += chunk;
     }
-    else
-    {
-        LoadYCbCr( bmp->Data(), m_width * m_height, 0 );
-        ConvertYCbCrToRGB( bmp->Data(), m_width * m_height );
-        TransformAndTransfer( bmp->Data(), m_width * m_height, 0 );
-    }
+    if( m_td ) m_td->Sync();
 
-    return std::make_unique<BitmapHdrHalf>( *bmp );
+    return bmp;
 }
 
 bool HeifLoader::Open()

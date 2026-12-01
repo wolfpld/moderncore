@@ -13,6 +13,7 @@
 #endif
 
 #include "contrib/half.hpp"
+#include "HalfConv.hpp"
 
 #include "BitmapHdr.hpp"
 #include "BitmapHdrHalf.hpp"
@@ -21,41 +22,6 @@
 #include "Panic.hpp"
 #include "PixelBytes.hpp"
 #include "TaskDispatch.hpp"
-
-static void FloatToHalf( const float* src, half_float::half* dst, size_t sz )
-{
-    ZoneScoped;
-
-#ifdef __F16C__
-  #ifdef __AVX512F__
-    while( sz >= 16 )
-    {
-        __m512 f = _mm512_loadu_ps( src );
-        __m256i h = _mm512_cvtps_ph( f, _MM_FROUND_TO_NEAREST_INT );
-        _mm256_storeu_si256( (__m256i*)dst, h );
-        src += 16;
-        dst += 16;
-        sz -= 16;
-    }
-  #endif
-  #ifdef __AVX2__
-    while( sz >= 8 )
-    {
-        __m256 f = _mm256_loadu_ps( src );
-        __m128i h = _mm256_cvtps_ph( f, _MM_FROUND_TO_NEAREST_INT );
-        _mm_storeu_si128( (__m128i*)dst, h );
-        src += 8;
-        dst += 8;
-        sz -= 8;
-    }
-  #endif
-#endif
-
-    while( sz-- > 0 )
-    {
-        *dst++ = half_float::half( *src++ );
-    }
-}
 
 BitmapHdrHalf::BitmapHdrHalf( const BitmapHdr& bmp )
     : m_width( bmp.Width() )
@@ -68,7 +34,7 @@ BitmapHdrHalf::BitmapHdrHalf( const BitmapHdr& bmp )
     auto dst = m_data;
     auto sz = PixelChannelCount( m_width, m_height );
 
-    FloatToHalf( src, dst, sz );
+    HalfConv::FloatToHalf( src, dst, sz );
 }
 
 BitmapHdrHalf::BitmapHdrHalf( uint32_t width, uint32_t height, Colorspace colorspace, int orientation )

@@ -69,7 +69,7 @@ void TaskDispatch::Sync()
     std::unique_lock lock( m_queueLock );
     while( !m_queue.empty() )
     {
-        auto f = m_queue.back();
+        auto f = std::move( m_queue.back() );
         m_queue.pop_back();
         lock.unlock();
         f();
@@ -85,7 +85,7 @@ void TaskDispatch::Worker()
         std::unique_lock lock( m_queueLock );
         m_cvWork.wait( lock, [this]{ return !m_queue.empty() || m_exit.load( std::memory_order_acquire ); } );
         if( m_exit.load( std::memory_order_acquire ) ) return;
-        auto f = m_queue.back();
+        auto f = std::move( m_queue.back() );
         m_queue.pop_back();
         m_jobs++;
         lock.unlock();

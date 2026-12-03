@@ -7,6 +7,7 @@
 #include "ExrLoader.hpp"
 #include "HeifLoader.hpp"
 #include "ImageLoader.hpp"
+#include "RowSink.hpp"
 #include "JpgLoader.hpp"
 #include "JxlLoader.hpp"
 #include "PcxLoader.hpp"
@@ -66,6 +67,34 @@ std::unique_ptr<BitmapAnim> ImageLoader::LoadAnim()
 std::unique_ptr<BitmapHdr> ImageLoader::LoadHdr( Colorspace colorspace )
 {
     return nullptr;
+}
+
+bool ImageLoader::LoadChunks( RowSink& sink )
+{
+    auto bmp = Load();
+    if( !bmp ) return false;
+    if( !sink.Begin( bmp->Width(), bmp->Height(), Colorspace::BT709, bmp->Orientation(), false ) )
+    {
+        sink.Abort();
+        return false;
+    }
+    sink.Push( bmp->Data(), bmp->Height() );
+    sink.Finish();
+    return true;
+}
+
+bool ImageLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
+{
+    auto hdr = LoadHdr( colorspace );
+    if( !hdr ) return false;
+    if( !sink.Begin( hdr->Width(), hdr->Height(), hdr->GetColorspace(), hdr->Orientation(), true ) )
+    {
+        sink.Abort();
+        return false;
+    }
+    sink.Push( hdr->Data(), hdr->Height() );
+    sink.Finish();
+    return true;
 }
 
 std::unique_ptr<ImageLoader> GetImageLoader( const char* path, ToneMap::Operator tonemap, TaskDispatch* td, struct timespec* mtime )

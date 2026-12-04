@@ -77,7 +77,8 @@ VlkStagingRing::~VlkStagingRing()
 }
 
 void VlkStagingRing::Level( VkImage image, uint32_t level, uint32_t width, uint32_t height, uint32_t bpp,
-                            const void* src, const std::function<void( VkCommandBuffer )>& levelBarrier, uint32_t yOffset )
+                            const void* src, const std::function<void( VkCommandBuffer )>& levelBarrier, uint32_t yOffset,
+                            std::shared_ptr<VlkBase> keepAlive )
 {
     ZoneScoped;
 
@@ -131,7 +132,7 @@ void VlkStagingRing::Level( VkImage image, uint32_t level, uint32_t width, uint3
 
         auto fence = m_device.AcquireFence();
         m_device.Submit( cmdBuf, QueueType::Transfer, *fence );
-        m_inFlight.emplace_back( InFlight { std::move( fence ), cmdBuf, offset, offset + bytes } );
+        m_inFlight.emplace_back( InFlight { std::move( fence ), cmdBuf, offset, offset + bytes, keepAlive } );
 
         while( m_inFlight.size() > stripSizeDivisor * 4 && m_inFlight.front().fence->Wait( 0 ) == VK_SUCCESS )
         {

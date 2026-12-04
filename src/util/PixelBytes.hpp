@@ -1,6 +1,8 @@
 #pragma once
 
+#include <new>
 #include <stddef.h>
+#include <stdint.h>
 
 static inline size_t PixelCount( size_t width, size_t height )
 {
@@ -15,6 +17,10 @@ static inline size_t PixelChannelCount( size_t width, size_t height, size_t chan
 template<typename T>
 static inline T* PixelAlloc( size_t width, size_t height, size_t channels = 4 )
 {
+    if( width && height && channels && height > SIZE_MAX / width / channels )
+    {
+        throw std::bad_alloc();
+    }
     const auto size = PixelChannelCount( width, height, channels );
     return new T[size];
 }

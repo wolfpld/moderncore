@@ -272,10 +272,12 @@ set(MCOREIMAGE_SRC
     src/image/JxlLoader.cpp
     src/image/PcxLoader.cpp
     src/image/PngLoader.cpp
+    src/image/BitmapAccumSink.cpp
     src/image/PvrLoader.cpp
     src/image/RawLoader.cpp
     src/image/StbImageLoader.cpp
     src/image/TiffLoader.cpp
+    src/image/TonemappingSink.cpp
     src/image/WebpLoader.cpp
     src/image/XCursorLoader.cpp
     src/image/vector/PdfImage.cpp

@@ -77,7 +77,7 @@ VlkStagingRing::~VlkStagingRing()
 }
 
 void VlkStagingRing::Level( VkImage image, uint32_t level, uint32_t width, uint32_t height, uint32_t bpp,
-                            const void* src, const std::function<void( VkCommandBuffer )>& levelBarrier )
+                            const void* src, const std::function<void( VkCommandBuffer )>& levelBarrier, uint32_t yOffset )
 {
     ZoneScoped;
 
@@ -117,7 +117,7 @@ void VlkStagingRing::Level( VkImage image, uint32_t level, uint32_t width, uint3
             const VkBufferImageCopy region = {
                 .bufferOffset = offset,
                 .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 },
-                .imageOffset = { 0, int32_t( strip.firstRow ), 0 },
+                .imageOffset = { 0, int32_t( yOffset + strip.firstRow ), 0 },
                 .imageExtent = { width, strip.numRows, 1 }
             };
             vkCmdCopyBufferToImage( cmdBuf, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );

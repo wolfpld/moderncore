@@ -2,6 +2,7 @@
 #include <tracy/Tracy.hpp>
 
 #include "ImageProvider.hpp"
+#include "ChunkSink.hpp"
 #include "image/ImageLoader.hpp"
 #include "image/PngLoader.hpp"
 #include "util/Bitmap.hpp"
@@ -10,6 +11,7 @@
 #include "util/Logs.hpp"
 #include "util/MemoryBuffer.hpp"
 #include "util/TaskDispatch.hpp"
+#include "util/Colorspace.hpp"
 
 struct ImageProvider::Job
 {
@@ -23,6 +25,7 @@ struct ImageProvider::Job
     std::shared_ptr<Bitmap> prepared;
     std::shared_ptr<BitmapHdr> preparedHdr;
     uint64_t generation = 0;
+    ChunkSinkFactory chunkSink;
 };
 
 ImageProvider::ImageProvider( TaskDispatch& td )
@@ -44,7 +47,7 @@ ImageProvider::~ImageProvider()
     m_thread.join();
 }
 
-int64_t ImageProvider::LoadImage( const char* path, bool hdr, Callback callback, void* userData, Flags flags )
+int64_t ImageProvider::LoadImage( const char* path, bool hdr, Callback callback, void* userData, Flags flags, ChunkSinkFactory chunkSink )
 {
     ZoneScoped;
     const auto id = m_nextId++;
@@ -56,13 +59,14 @@ int64_t ImageProvider::LoadImage( const char* path, bool hdr, Callback callback,
         .hdr = hdr,
         .callback = callback,
         .userData = userData,
-        .flags = flags
+        .flags = flags,
+        .chunkSink = std::move( chunkSink )
     } );
     m_cv.notify_one();
     return id;
 }
 
-int64_t ImageProvider::LoadImage( int fd, bool hdr, Callback callback, void* userData, const char* origin, Flags flags )
+int64_t ImageProvider::LoadImage( int fd, bool hdr, Callback callback, void* userData, const char* origin, Flags flags, ChunkSinkFactory chunkSink )
 {
     ZoneScoped;
     const auto id = m_nextId++;
@@ -74,7 +78,8 @@ int64_t ImageProvider::LoadImage( int fd, bool hdr, Callback callback, void* use
         .hdr = hdr,
         .callback = callback,
         .userData = userData,
-        .flags = flags
+        .flags = flags,
+        .chunkSink = std::move( chunkSink )
     } );
     m_cv.notify_one();
     return id;
@@ -200,22 +205,57 @@ void ImageProvider::Worker()
         std::unique_ptr<BitmapHdr> bitmapHdr;
         struct timespec mtime = {};
 
-        std::unique_ptr<ImageLoader> loader;
-        if( job.fd >= 0 )
+        std::shared_ptr<DataBuffer> buffer;
+        auto makeLoader = [&]() -> std::unique_ptr<ImageLoader>
         {
-            mclog( LogLevel::Info, "Loading image from file descriptor" );
-            auto buffer = job.flags.dndFd == 0 ?
-                std::make_shared<MemoryBuffer>( job.fd ) :
-                std::make_shared<MemoryBuffer>( job.fd, MemoryBuffer::Borrow );
-            loader = GetImageLoader( buffer, ToneMap::Operator::PbrNeutral, &m_td );
-        }
-        else
-        {
+            if( job.fd >= 0 )
+            {
+                mclog( LogLevel::Info, "Loading image from file descriptor" );
+                if( !buffer )
+                {
+                    buffer = job.flags.dndFd == 0 ?
+                        std::make_shared<MemoryBuffer>( job.fd ) :
+                        std::make_shared<MemoryBuffer>( job.fd, MemoryBuffer::Borrow );
+                }
+                return GetImageLoader( buffer, ToneMap::Operator::PbrNeutral, &m_td );
+            }
             mclog( LogLevel::Info, "Loading image %s", job.path.c_str() );
-            loader = GetImageLoader( job.path.c_str(), ToneMap::Operator::PbrNeutral, &m_td, &mtime );
+            return GetImageLoader( job.path.c_str(), ToneMap::Operator::PbrNeutral, &m_td, &mtime );
+        };
+        std::unique_ptr<ImageLoader> loader;
+        std::shared_ptr<Texture> chunkedTex;
+        std::vector<std::shared_ptr<VlkFence>> chunkedFences;
+        uint32_t chunkedW = 0, chunkedH = 0;
+
+        try
+        {
+            loader = makeLoader();
+            if( loader && job.chunkSink && loader->SupportsChunks() )
+            {
+                auto chunkBuf = job.chunkSink();
+                if( chunkBuf )
+                {
+                    const bool hdrPath = loader->IsHdr() && job.hdr;
+                    const bool ok = hdrPath ?
+                        loader->LoadChunksHdr( *chunkBuf, Colorspace::BT2020 ) :
+                        loader->LoadChunks( *chunkBuf );
+                    if( ok )
+                    {
+                        auto taken = chunkBuf->Take();
+                        chunkedTex = std::move( taken.texture );
+                        chunkedFences = std::move( taken.fences );
+                        chunkedW = taken.width;
+                        chunkedH = taken.height;
+                    }
+                    else
+                    {
+                        mclog( LogLevel::Debug, "Chunk mode failed, falling back to whole-frame decode" );
+                        loader = makeLoader();
+                    }
+                }
         }
 
-        if( loader )
+        if( loader && !chunkedTex )
         {
             if( loader->IsHdr() && ( job.hdr || loader->PreferHdr() ) )
             {
@@ -244,6 +284,16 @@ void ImageProvider::Worker()
                 bitmap = loader->Load();
             }
         }
+        }
+        catch( const std::exception& e )
+        {
+            mclog( LogLevel::Error, "Image decode threw: %s", e.what() );
+            m_td.Sync(); // drain tasks that may still reference the buffers reset below
+            chunkedTex.reset();
+            chunkedFences.clear();
+            bitmap.reset();
+            bitmapHdr.reset();
+        }
 
         lock.lock();
         const bool cancelled = m_currentJob == -1;
@@ -252,6 +302,19 @@ void ImageProvider::Worker()
         if( cancelled )
         {
             job.callback( job.userData, job.id, Result::Cancelled, { .flags = job.flags } );
+        }
+        else if( chunkedTex )
+        {
+            mclog( LogLevel::Info, "Image loaded: %ux%u (chunks)", chunkedW, chunkedH );
+            job.callback( job.userData, job.id, Result::Success, {
+                .origin = job.path,
+                .flags = job.flags,
+                .mtime = mtime,
+                .chunked = std::move( chunkedTex ),
+                .chunkedFences = std::move( chunkedFences ),
+                .chunkedWidth = chunkedW,
+                .chunkedHeight = chunkedH
+            } );
         }
         else if( bitmap || bitmapHdr )
         {

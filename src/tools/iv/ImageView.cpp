@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ImageView.hpp"
+#include "ChunkSink.hpp"
 #include "TextureFormats.hpp"
 #include "Selection.hpp"
 #include "util/Bitmap.hpp"
@@ -418,6 +419,29 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHd
 
     SetTexture( texture, bitmap->Width(), bitmap->Height(), newBitmap );
     return texture;
+}
+
+std::shared_ptr<ImageModel> ImageView::SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height )
+{
+    m_selection.AbortDrag();
+    for( auto& fence : fences ) fence->Wait();
+    SetTexture( std::move( texture ), width, height, true );
+    return GetImage();
+}
+
+std::function<std::unique_ptr<TextureChunkSink>()> ImageView::ChunkSinkFactory()
+{
+    static const bool rowsDisabled = []
+    {
+        const char* env = getenv( "IV_NOROWS" );
+        return env && strcmp( env, "0" ) != 0;
+    }();
+    if( rowsDisabled || m_forceTiled ) return {};
+    auto* device = m_device.get();
+    auto* mipGen = m_mipGen.get();
+    if( !device || !mipGen ) return {};
+    const uint32_t maxDim = device->GetPhysicalDevice()->Properties().limits.maxImageDimension2D;
+    return [device, mipGen, maxDim] { return std::make_unique<TextureChunkSink>( *device, mipGen, maxDim ); };
 }
 
 void ImageView::SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap )

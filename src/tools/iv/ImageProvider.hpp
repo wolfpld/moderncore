@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -14,6 +15,9 @@ class Bitmap;
 class BitmapHdr;
 class DataBuffer;
 class TaskDispatch;
+class Texture;
+class TextureChunkSink;
+class VlkFence;
 
 class ImageProvider
 {
@@ -38,15 +42,21 @@ public:
         Flags flags;
         struct timespec mtime;
         uint64_t generation = 0;
+        std::shared_ptr<Texture> chunked;
+        std::vector<std::shared_ptr<VlkFence>> chunkedFences;
+        uint32_t chunkedWidth = 0;
+        uint32_t chunkedHeight = 0;
     };
 
     using Callback = void (*)(void *, int64_t, Result, ReturnData);
 
+    using ChunkSinkFactory = std::function<std::unique_ptr<TextureChunkSink>()>;
+
     ImageProvider( TaskDispatch& td );
     ~ImageProvider();
 
-    int64_t LoadImage( const char* path, bool hdr, Callback callback, void* userData, Flags flags = {} );
-    int64_t LoadImage( int fd, bool hdr, Callback callback, void* userData, const char* origin, Flags flags = {} );
+    int64_t LoadImage( const char* path, bool hdr, Callback callback, void* userData, Flags flags = {}, ChunkSinkFactory chunkSink = {} );
+    int64_t LoadImage( int fd, bool hdr, Callback callback, void* userData, const char* origin, Flags flags = {}, ChunkSinkFactory chunkSink = {} );
 
     int64_t UpdateBitmap( std::shared_ptr<Bitmap> bitmap, uint64_t generation, Callback callback, void* userData );
     int64_t UpdateBitmap( std::shared_ptr<BitmapHdr> bitmap, uint64_t generation, Callback callback, void* userData );

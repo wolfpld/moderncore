@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <array>
 #include <memory>
 #include <mutex>
@@ -21,6 +23,8 @@ class VlkBuffer;
 class VlkCommandBuffer;
 class VlkDescriptorSetLayout;
 class VlkDevice;
+class VlkFence;
+class TextureChunkSink;
 class VlkPipeline;
 class VlkPipelineLayout;
 class VlkSampler;
@@ -49,6 +53,9 @@ public:
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );      // call with no lock
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );   // call with no lock
     void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap );               // call with no lock
+    std::shared_ptr<ImageModel> SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height );
+
+    [[nodiscard]] std::function<std::unique_ptr<TextureChunkSink>()> ChunkSinkFactory();
     std::shared_ptr<ImageModel> GetImage();
     std::pair<std::shared_ptr<ImageModel>, uint64_t> SnapshotModel();
     [[nodiscard]] VkFormat RenderFormat() { std::lock_guard lock( m_lock ); return m_renderFormat; }

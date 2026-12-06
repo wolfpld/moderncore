@@ -17,6 +17,7 @@
 #include "Background.hpp"
 #include "BusyIndicator.hpp"
 #include "ImageView.hpp"
+#include "vulkan/ext/Texture.hpp"
 #include "Selection.hpp"
 #include "TextureFormats.hpp"
 #include "Viewport.hpp"
@@ -180,7 +181,7 @@ void Viewport::LoadImage( const char* path, bool scanDirectory )
 {
     ZoneScoped;
     std::lock_guard lock( m_lock );
-    const auto id = m_provider->LoadImage( path, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this );
+    const auto id = m_provider->LoadImage( path, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, {}, m_view->ChunkSinkFactory() );
     ZoneTextF( "id %ld", id );
 
     if( m_currentJob != -1 ) m_provider->Cancel( m_currentJob );
@@ -217,7 +218,7 @@ void Viewport::LoadImage( int fd, const char* origin, int dndFd )
     ZoneScoped;
     std::lock_guard lock( m_lock );
     m_provider->CancelAll();
-    m_currentJob = m_provider->LoadImage( fd, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, origin, { .dndFd = dndFd } );
+    m_currentJob = m_provider->LoadImage( fd, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, origin, { .dndFd = dndFd }, m_view->ChunkSinkFactory() );
     ZoneTextF( "id %ld", m_currentJob );
     SetBusy();
 }
@@ -1062,7 +1063,14 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
     if( result == ImageProvider::Result::Success )
     {
         uint32_t width, height;
-        if( data.bitmap )
+        if( data.chunked )
+        {
+            m_view->SetChunked( data.chunked, data.chunkedFences, data.chunkedWidth, data.chunkedHeight );
+            width = data.chunkedWidth;
+            height = data.chunkedHeight;
+            m_window->EnableHdr( data.chunked->Format() == HdrFormat );
+        }
+        else if( data.bitmap )
         {
             // must not lock m_view here
             m_view->SetBitmap( data.bitmap, *m_td, true );

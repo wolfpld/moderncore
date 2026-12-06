@@ -323,6 +323,7 @@ Texture::Texture( VlkDevice& device, const Bitmap& bitmap, VkFormat format, bool
     : m_format( format )
     , m_width( bitmap.Width() )
     , m_height( bitmap.Height() )
+    , m_hostImageCopy( device.UseHostImageCopy() )
 {
     ZoneScoped;
 
@@ -356,6 +357,7 @@ Texture::Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, b
     : m_format( format )
     , m_width( bitmap.Width() )
     , m_height( bitmap.Height() )
+    , m_hostImageCopy( device.UseHostImageCopy() )
 {
     ZoneScoped;
 
@@ -392,10 +394,9 @@ std::shared_ptr<Bitmap> Texture::ReadbackSdr( VlkDevice& device ) const
     CheckPanic( m_format == VK_FORMAT_R8G8B8A8_SRGB, "Texture format must be VK_FORMAT_R8G8B8A8_SRGB." );
 
     const auto bufSize = m_width * m_height * 4;
-    const auto hostImageCopy = device.UseHostImageCopy();
 
     auto ret = std::make_shared<Bitmap>( m_width, m_height );
-    if( hostImageCopy )
+    if( m_hostImageCopy )
     {
         ReadbackHost( device, ret, *m_image );
     }
@@ -414,10 +415,9 @@ std::shared_ptr<BitmapHdr> Texture::ReadbackHdr( VlkDevice& device ) const
     CheckPanic( m_format == VK_FORMAT_R16G16B16A16_SFLOAT, "Texture format must be VK_FORMAT_R16G16B16A16_SFLOAT." );
 
     const auto bufSize = m_width * m_height * 8;
-    const auto hostImageCopy = device.UseHostImageCopy();
 
     auto ret = std::make_shared<BitmapHdr>( m_width, m_height, Colorspace::BT2020 );
-    if( hostImageCopy )
+    if( m_hostImageCopy )
     {
         ReadbackHost( device, ret, *m_image );
     }

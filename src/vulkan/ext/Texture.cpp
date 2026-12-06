@@ -388,6 +388,59 @@ Texture::Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, b
     }
 }
 
+Texture::Texture( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, uint32_t bpp, uint32_t mipLevels, MipGen* mipGen )
+    : m_format( format )
+    , m_width( width )
+    , m_height( height )
+    , m_bpp( bpp )
+    , m_mipLevels( mipLevels )
+    , m_chunkMipGen( mipGen )
+{
+    m_image = std::make_shared<VlkImage>( device, GetImageCreateInfo( format, width, height, mipLevels, false, mipGen != nullptr ) );
+    m_imageView = std::make_unique<VlkImageView>( device, GetImageViewCreateInfo( *m_image, format, mipLevels, mipGen != nullptr, false ) );
+}
+
+std::shared_ptr<Texture> Texture::BeginChunks( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, bool mips, MipGen* mipGen )
+{
+    ZoneScoped;
+
+    uint32_t bpp = 0;
+    if( format == VK_FORMAT_R16G16B16A16_SFLOAT ) bpp = 8;
+    else if( format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM ) bpp = 4;
+    if( bpp == 0 ) return nullptr;
+
+    const auto& txProps = device.GetPhysicalDevice()->QueueFamilyProperties()[ device.GetQueueInfo( QueueType::Transfer ).idx ];
+    if( txProps.minImageTransferGranularity.height > 1 ) return nullptr;
+
+    const auto mipChain = GetMipChain( mips, width, height, bpp );
+    const auto mipLevels = (uint32_t)mipChain.size();
+    auto* gen = CullMipGen( device, mipGen, format, width, height, mipLevels, false );
+    if( !gen ) return nullptr;
+
+    return std::shared_ptr<Texture>( new Texture( device, width, height, format, bpp, mipLevels, gen ) );
+}
+
+void Texture::PushChunk( VlkDevice& device, const void* rows, uint32_t y, uint32_t count )
+{
+    ZoneScoped;
+    CheckPanic( m_chunkMipGen != nullptr, "PushChunk on a full-frame Texture" );
+    CheckPanic( y == m_rowsWritten && uint64_t( y ) + count <= m_height, "Chunks must be contiguous, in order, and fit the image" );
+
+    const bool first = m_rowsWritten == 0;
+    auto& ring = device.GetStagingRing();
+    ring.Level( *m_image, 0, m_width, count, m_bpp, rows,
+        [this, first]( VkCommandBuffer cmdbuf ) { if( first ) WriteBarrier( cmdbuf, 0 ); }, y, m_image );
+    m_rowsWritten = y + count;
+}
+
+void Texture::FinishChunks( VlkDevice& device, std::vector<std::shared_ptr<VlkFence>>& fencesOut )
+{
+    ZoneScoped;
+    CheckPanic( m_chunkMipGen != nullptr, "FinishChunks on a full-frame Texture" );
+    CheckPanic( m_rowsWritten == m_height, "Incomplete chunk upload" );
+    FinishUploadGpu( device, *m_chunkMipGen, m_mipLevels, fencesOut, false );
+}
+
 std::shared_ptr<Bitmap> Texture::ReadbackSdr( VlkDevice& device ) const
 {
     ZoneScoped;

@@ -276,8 +276,8 @@ struct Channel
 static bool ValidChannel( const Channel& ch )
 {
     return isfinite( ch.gamma ) && isfinite( ch.gainMapMin ) && isfinite( ch.gainMapMax ) &&
-        isfinite( ch.offsetSdr ) && isfinite( ch.offsetHdr ) && ch.gamma > 0.f &&
-        fabsf( ch.gainMapMin ) < 32.f && fabsf( ch.gainMapMax ) < 32.f;
+           isfinite( ch.offsetSdr ) && isfinite( ch.offsetHdr ) && ch.gamma > 0.f &&
+           fabsf( ch.gainMapMin ) < 32.f && fabsf( ch.gainMapMax ) < 32.f;
 }
 
 static bool ReadIsoChannel( BeReader& rd, Channel& out )
@@ -319,7 +319,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
     __m128 vOffsetSdr = _mm_loadu_ps( offsetSdr );
     __m128 vOffsetHdr = _mm_loadu_ps( offsetHdr );
 
-#ifdef __AVX512F__
+#  ifdef __AVX512F__
     __m512 vGainMapMin512 = _mm512_broadcast_f32x4( vGainMapMin );
     __m512 vGainMapMax512 = _mm512_broadcast_f32x4( vGainMapMax );
     __m512 vOffsetSdr512 = _mm512_broadcast_f32x4( vOffsetSdr );
@@ -345,9 +345,9 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
         sdr += 16;
         sz -= 4;
     }
-#endif
+#  endif
 
-#ifdef __AVX2__
+#  ifdef __AVX2__
     __m256 vGainMapMin256 = _mm256_set_m128( vGainMapMin, vGainMapMin );
     __m256 vGainMapMax256 = _mm256_set_m128( vGainMapMax, vGainMapMax );
     __m256 vOffsetSdr256 = _mm256_set_m128( vOffsetSdr, vOffsetSdr );
@@ -373,7 +373,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
         dst += 8;
         sz -= 2;
     }
-#endif
+#  endif
 
     while( sz-- > 0 )
     {
@@ -453,7 +453,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
     __m128 vOffsetSdr = _mm_loadu_ps( offsetSdr );
     __m128 vOffsetHdr = _mm_loadu_ps( offsetHdr );
 
-#ifdef __AVX512F__
+#  ifdef __AVX512F__
     __m512 vGainMapMin512 = _mm512_broadcast_f32x4( vGainMapMin );
     __m512 vGainMapMax512 = _mm512_broadcast_f32x4( vGainMapMax );
     __m512 vOffsetSdr512 = _mm512_broadcast_f32x4( vOffsetSdr );
@@ -480,9 +480,9 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
         gm += 4;
         sz -= 4;
     }
-#endif
+#  endif
 
-#ifdef __AVX2__
+#  ifdef __AVX2__
     __m256 vGainMapMin256 = _mm256_set_m128( vGainMapMin, vGainMapMin );
     __m256 vGainMapMax256 = _mm256_set_m128( vGainMapMax, vGainMapMax );
     __m256 vOffsetSdr256 = _mm256_set_m128( vOffsetSdr, vOffsetSdr );
@@ -509,7 +509,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
         gm += 2;
         sz -= 2;
     }
-#endif
+#  endif
 
     while( sz-- > 0 )
     {
@@ -983,8 +983,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
     const auto px = PixelCount( bw, bh );
     std::unique_ptr<float[]> baseFloat( new float[px * 4] );
 
-    const auto toStorage = [this, bw, bh, colorspace]( const std::unique_ptr<float[]>& src ) -> std::unique_ptr<BitmapHdr>
-    {
+    const auto toStorage = [this, bw, bh, colorspace]( const std::unique_ptr<float[]>& src ) -> std::unique_ptr<BitmapHdr> {
         auto bmp = std::make_unique<BitmapHdr>( bw, bh, colorspace, m_orientation );
         auto dst = bmp->Data();
         size_t sz = PixelChannelCount( bw, bh );
@@ -1501,7 +1500,9 @@ bool JpgLoader::Open()
             uint8_t soi[2] = {};
             if( fseek( *m_file, m_gainMapOffset, SEEK_SET ) ||
                 fread( soi, 1, 2, *m_file ) != 2 || soi[0] != 0xFF || soi[1] != 0xD8 )
+            {
                 m_gainMapOffset = -1;
+            }
         }
         if( m_gainMapOffset < 0 ) mclog( LogLevel::Warning, "JPEG: invalid gain map entry" );
         else mclog( LogLevel::Info, "Gain map offset: %d", m_gainMapOffset );

@@ -507,6 +507,7 @@ if(BUILD_IV)
 
 set(IV_SRC
     src/tools/iv/Background.cpp
+    src/tools/iv/ChunkSink.cpp
     src/tools/iv/BusyIndicator.cpp
     src/tools/iv/ImageProvider.cpp
     src/tools/iv/ImageView.cpp

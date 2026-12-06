@@ -22,6 +22,9 @@ public:
     [[nodiscard]] bool IsValid() const override;
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
 
+    [[nodiscard]] bool LoadChunks( RowSink& sink ) override;
+    [[nodiscard]] bool SupportsChunks() const override { return true; }
+
 private:
     std::shared_ptr<FileWrapper> m_file;
     struct tiff* m_tiff;

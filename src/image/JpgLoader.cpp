@@ -9,19 +9,21 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "util/IccTransform.hpp"
+#include "BitmapAccumSink.hpp"
 #include "JpgLoader.hpp"
-#include "util/Colorspace.hpp"
+#include "RowSink.hpp"
+#include "TiffReader.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/Colorspace.hpp"
 #include "util/EmbedData.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/HalfConv.hpp"
-#include "util/PixelBytes.hpp"
+#include "util/IccTransform.hpp"
 #include "util/Panic.hpp"
+#include "util/PixelBytes.hpp"
 #include "util/Simd.hpp"
 #include "util/TaskDispatch.hpp"
-#include "TiffReader.hpp"
 
 #include "data/CmykIcm.hpp"
 
@@ -165,7 +167,7 @@ std::unique_ptr<Bitmap> JpgLoader::LoadNoColorspace()
     return bmp;
 }
 
-std::unique_ptr<Bitmap> JpgLoader::Load()
+std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
 {
     auto bmp = LoadNoColorspace();
     if( !bmp ) return nullptr;
@@ -746,6 +748,221 @@ static bool ProbeAlternateSpace( FILE* file, int offset, cmsHPROFILE& altProfile
 
     jpeg_destroy_decompress( &cinfo );
     return altProfile != nullptr;
+}
+
+std::unique_ptr<Bitmap> JpgLoader::Load()
+{
+    if( !m_cinfo && !Open() ) return nullptr;
+    if( m_cinfo->progressive_mode ) return DecodeSdrFull();
+    BitmapAccumSink sink;
+    if( !LoadChunks( sink ) ) return nullptr;
+    return sink.TakeBitmap();
+}
+
+bool JpgLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
+{
+    if( !m_cinfo && !Open() ) return false;
+    if( m_orientation > 1 ) return false;
+    return ImageLoader::LoadChunksHdr( sink, colorspace );
+}
+
+bool JpgLoader::LoadChunks( RowSink& sink )
+{
+    if( !m_cinfo && !Open() ) return false;
+
+    if( m_cinfo->progressive_mode )
+    {
+        if( !sink.Begin( m_cinfo->image_width, m_cinfo->image_height, Colorspace::BT709, m_orientation, false ) )
+        {
+            sink.Abort();
+            return false;
+        }
+        std::unique_ptr<Bitmap> bmp;
+        try
+        {
+            bmp = DecodeSdrFull();
+        }
+        catch( const std::bad_alloc& )
+        {
+            mclog( LogLevel::Error, "JPEG: out of memory staging progressive decode" );
+            sink.Abort();
+            return false;
+        }
+        try
+        {
+            if( !bmp )
+            {
+                sink.Abort();
+                return false;
+            }
+            sink.Push( bmp->Data(), bmp->Height() );
+            sink.Finish();
+        }
+        catch( const std::bad_alloc& )
+        {
+            mclog( LogLevel::Error, "JPEG: out of memory uploading progressive decode" );
+            sink.Abort();
+            return false;
+        }
+        return true;
+    }
+
+    static const bool extensions = HasColorspaceExtensions();
+
+    cmsHTRANSFORM volatile transform = nullptr;
+    cmsHPROFILE volatile profileIn = nullptr;
+    cmsHPROFILE volatile profileOut = nullptr;
+    const uint32_t iw = m_cinfo->image_width, ih = m_cinfo->image_height;
+    const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( ih, (uint32_t)( 1024 * 1024 / std::max( (size_t)iw * 4, (size_t)1 ) ) ) );
+    std::vector<uint8_t> chunkBuf;
+    std::vector<JSAMPROW> rowPtrs;
+    std::unique_ptr<uint8_t[]> rowBuf;
+    try
+    {
+        chunkBuf.resize( (size_t)iw * 4 * chunkRows );
+        rowPtrs.resize( chunkRows );
+        if( !( m_cmyk || extensions ) ) rowBuf.reset( new uint8_t[(size_t)iw * 4 + 1] );
+    }
+    catch( const std::bad_alloc& )
+    {
+        mclog( LogLevel::Error, "JPEG: out of memory staging chunk decode" );
+        return false;
+    }
+
+    try
+    {
+        JpgErrorMgr jerr;
+        m_cinfo->err = jpeg_std_error( &jerr.pub );
+        jerr.pub.error_exit = []( j_common_ptr cinfo ) { longjmp( ((JpgErrorMgr*)cinfo->err)->setjmp_buffer, 1 ); };
+        if( setjmp( jerr.setjmp_buffer ) )
+        {
+            m_cinfo->err->output_message( (j_common_ptr)m_cinfo );
+            jpeg_abort( (j_common_ptr)m_cinfo );
+            if( transform ) cmsDeleteTransform( transform );
+            if( profileIn ) cmsCloseProfile( profileIn );
+            if( profileOut ) cmsCloseProfile( profileOut );
+            sink.Abort();
+            return false;
+        }
+
+#ifdef JCS_EXTENSIONS
+        if( extensions && !m_cmyk ) m_cinfo->out_color_space = JCS_EXT_RGBX;
+#endif
+        jpeg_start_decompress( m_cinfo );
+
+        CheckPanic( m_cinfo->output_width == iw && m_cinfo->output_height == ih, "JPEG output dimensions changed" );
+        const uint32_t width = iw, height = ih;
+        {
+            if( !sink.Begin( width, height, Colorspace::BT709, m_orientation, false ) )
+            {
+                sink.Abort();
+                return false;
+            }
+
+            profileOut = cmsCreate_sRGBProfile();
+            if( m_iccData )
+            {
+                mclog( LogLevel::Info, "ICC profile size: %u", m_iccSz );
+                profileIn = cmsOpenProfileFromMem( m_iccData, m_iccSz );
+            }
+            else if( m_cmyk )
+            {
+                Unembed( CmykIcm );
+                profileIn = cmsOpenProfileFromMem( CmykIcm->data(), CmykIcm->size() );
+            }
+            if( profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
+
+            const auto comps = m_cinfo->output_components;
+
+            auto emitChunk = [&]( uint32_t n ) {
+                if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
+                for( uint32_t i = 3; i < (size_t)width * n * 4; i += 4 ) chunkBuf[i] = 0xFF;
+                sink.Push( chunkBuf.data(), n );
+            };
+
+            while( m_cinfo->output_scanline < m_cinfo->output_height )
+            {
+                const uint32_t want = std::min( chunkRows, height - m_cinfo->output_scanline );
+                if( m_cmyk || extensions )
+                {
+                    for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * width * 4;
+                    const JDIMENSION got = jpeg_read_scanlines( m_cinfo, rowPtrs.data(), want );
+                    if( got == 0 ) break;
+                    emitChunk( (uint32_t)got );
+                }
+                else
+                {
+                    uint8_t* ptr = chunkBuf.data();
+                    uint32_t n = 0;
+                    while( n < want )
+                    {
+                        auto single = rowBuf.get();
+                        JSAMPROW rp = single;
+                        if( jpeg_read_scanlines( m_cinfo, &rp, 1 ) != 1 ) break;
+                        if( comps == 1 )
+                        {
+                            for( uint32_t x = 0; x < width; x++ )
+                            {
+                                const uint32_t col = uint32_t( single[x] ) * 0x010101u | 0xFF000000u;
+                                memcpy( ptr, &col, 4 );
+                                ptr += 4;
+                            }
+                        }
+                        else
+                        {
+                            for( uint32_t x = 0; x < width; x++ )
+                            {
+                                uint32_t col;
+                                memcpy( &col, single + x * 3, 4 );
+                                col |= 0xFF000000;
+                                memcpy( ptr, &col, 4 );
+                                ptr += 4;
+                            }
+                        }
+                        n++;
+                    }
+                    if( n == 0 ) break;
+                    emitChunk( n );
+                }
+            }
+
+            jpeg_finish_decompress( m_cinfo );
+
+            if( transform )
+            {
+                cmsDeleteTransform( transform );
+                transform = nullptr;
+            }
+            if( profileIn )
+            {
+                cmsCloseProfile( profileIn );
+                profileIn = nullptr;
+            }
+            if( profileOut )
+            {
+                cmsCloseProfile( profileOut );
+                profileOut = nullptr;
+            }
+
+            if( m_cinfo->output_scanline < m_cinfo->output_height )
+            {
+                sink.Abort();
+                return false;
+            }
+            sink.Finish();
+            return true;
+        }
+    }
+    catch( const std::bad_alloc& )
+    {
+        mclog( LogLevel::Error, "JPEG: out of memory during chunk streaming" );
+        if( m_td ) m_td->Sync();
+        if( transform ) cmsDeleteTransform( transform );
+        if( profileIn ) cmsCloseProfile( profileIn );
+        if( profileOut ) cmsCloseProfile( profileOut );
+        sink.Abort();
+        return false;
+    }
 }
 
 std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )

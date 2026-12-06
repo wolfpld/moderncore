@@ -27,11 +27,16 @@ public:
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
     [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
 
+    [[nodiscard]] bool LoadChunks( RowSink& sink ) override;
+    [[nodiscard]] bool LoadChunksHdr( RowSink& sink, Colorspace colorspace ) override;
+    [[nodiscard]] bool SupportsChunks() const override { return true; }
+
 private:
     [[nodiscard]] bool Open();
 
     std::unique_ptr<pugi::xml_document> LoadXmp( jpeg_decompress_struct* cinfo );
     [[nodiscard]] std::unique_ptr<Bitmap> LoadNoColorspace();
+    [[nodiscard]] std::unique_ptr<Bitmap> DecodeSdrFull();
 
     bool m_valid;
     std::shared_ptr<FileWrapper> m_file;

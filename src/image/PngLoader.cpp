@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <lcms2.h>
 #include <math.h>
 #include <png.h>
@@ -7,7 +8,11 @@
 
 #include "contrib/half.hpp"
 
+#include "BitmapAccumSink.hpp"
 #include "PngLoader.hpp"
+#include "RowSink.hpp"
+#include "TiffReader.hpp"
+#include "TonemappingSink.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/Colorspace.hpp"
@@ -19,7 +24,6 @@
 #include "util/Panic.hpp"
 #include "util/PixelBytes.hpp"
 #include "util/TransferCurve.hpp"
-#include "TiffReader.hpp"
 
 PngLoader::PngLoader( const std::shared_ptr<FileWrapper>& file, ToneMap::Operator tonemap, TaskDispatch* td )
     : PngLoader( std::make_shared<FileBuffer>( file ), tonemap, td )
@@ -215,7 +219,9 @@ bool IccGamutIsWide( cmsHPROFILE prof )
         const float ex = b.x - a.x, ey = b.y - a.y;
         const float len = sqrtf( ex * ex + ey * ey );
         for( int k = 0; k < 3; k++ )
+        {
             if( ex * (py[k] - a.y) - ey * (px[k] - a.x) < -margin * len ) return true;
+        }
     }
     return false;
 }
@@ -232,16 +238,27 @@ void PngLoader::ReadFromBuffer( png_structp png, png_bytep data, png_size_t leng
 
 std::unique_ptr<Bitmap> PngLoader::Load()
 {
+    BitmapAccumSink sink;
+    if( !LoadChunks( sink ) ) return nullptr;
+    return sink.TakeBitmap();
+}
+
+bool PngLoader::LoadChunks( RowSink& sink )
+{
     CheckPanic( m_buf, "Invalid PNG file" );
     QueryHeader();
     m_buf->MakeReady();
 
     if( m_cicpTransfer == 16 || m_cicpTransfer == 18 )
     {
-        auto hdr = LoadHdr( Colorspace::BT709 );
-        if( !hdr ) return nullptr;
-        return hdr->Tonemap( m_tonemap );
+        TonemappingSink tone( sink, m_tonemap, m_td );
+        return LoadChunksHdr( tone, Colorspace::BT709 );
     }
+
+    cmsHPROFILE profileIn = nullptr;
+    cmsHTRANSFORM transform = nullptr;
+    std::vector<uint8_t> chunkBuf;
+    std::vector<png_bytep> rowPtrs;
 
     PngReadCtx ctx;
     png_uint_32 width = 0, height = 0;
@@ -249,15 +266,15 @@ std::unique_ptr<Bitmap> PngLoader::Load()
     {
         ctx.png = png_create_read_struct( PNG_LIBPNG_VER_STRING, nullptr, &PngThrow, &PngWarn );
         ctx.info = png_create_info_struct( ctx.png );
-        if( !ctx.png || !ctx.info ) return nullptr;
+        if( !ctx.png || !ctx.info ) return false;
 
         png_set_read_fn( ctx.png, this, &PngLoader::ReadFromBuffer );
         png_set_sig_bytes( ctx.png, 8 );
 
         png_read_info( ctx.png, ctx.info );
 
-        int bitDepth, colorType;
-        png_get_IHDR( ctx.png, ctx.info, &width, &height, &bitDepth, &colorType, nullptr, nullptr, nullptr );
+        int bitDepth, colorType, interlace = PNG_INTERLACE_NONE;
+        png_get_IHDR( ctx.png, ctx.info, &width, &height, &bitDepth, &colorType, &interlace, nullptr, nullptr );
 
         if( bitDepth == 16 ) png_set_strip_16( ctx.png );
 
@@ -285,18 +302,60 @@ std::unique_ptr<Bitmap> PngLoader::Load()
             break;
         }
 
+        const bool adam7 = interlace != PNG_INTERLACE_NONE;
+        int passes = 1;
+        if( adam7 ) passes = png_set_interlace_handling( ctx.png );
+        png_read_update_info( ctx.png, ctx.info );
+
         const int orientation = FindPngOrientation( (const uint8_t*)m_buf->data(), m_buf->size() );
         if( orientation ) mclog( LogLevel::Info, "PNG orientation: %d", orientation );
-        auto bmp = std::make_unique<Bitmap>( width, height, orientation );
-
-        std::vector<png_bytep> rowPtrs( height );
-        auto ptr = bmp->Data();
-        for( png_uint_32 i=0; i<height; i++ )
+        if( !sink.Begin( width, height, Colorspace::BT709, orientation, false ) )
         {
-            rowPtrs[i] = ptr;
-            ptr += (size_t)width * 4;
+            sink.Abort();
+            return false;
         }
-        png_read_image( ctx.png, rowPtrs.data() );
+
+        const size_t rowBytes = png_get_rowbytes( ctx.png, ctx.info );
+        CheckPanic( rowBytes == (size_t)width * 4, "PNG transforms produced an unexpected row layout" );
+
+        const uint32_t chunkRows = std::clamp( 1024 * 1024 / (uint32_t)rowBytes, 1u, height );
+        chunkBuf.resize( rowBytes * ( adam7 ? height : chunkRows ) );
+        rowPtrs.resize( adam7 ? height : chunkRows );
+
+        profileIn = BuildColourProfile( ctx.png, ctx.info, m_cicpPrimaries, m_cicpTransfer, m_cicpRange );
+        if( profileIn )
+        {
+            auto profileOut = cmsCreate_sRGBProfile();
+            transform = cmsCreateTransform( profileIn, TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
+            if( !transform ) mclog( LogLevel::Warning, "PNG colour profile not transformable, left uncorrected" );
+            cmsCloseProfile( profileOut );
+        }
+
+        if( adam7 )
+        {
+            for( int pass = 0; pass < passes; pass++ )
+            {
+                for( uint32_t i = 0; i < height; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
+                png_read_rows( ctx.png, rowPtrs.data(), nullptr, height );
+            }
+            if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, height ) );
+            for( png_uint_32 y = 0; y < height; y += chunkRows )
+            {
+                const uint32_t n = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
+                sink.Push( chunkBuf.data() + (size_t)y * rowBytes, n );
+            }
+        }
+        else
+        {
+            for( png_uint_32 y = 0; y < height; y += chunkRows )
+            {
+                const uint32_t n = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
+                for( uint32_t i = 0; i < n; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
+                png_read_rows( ctx.png, rowPtrs.data(), nullptr, n );
+                if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
+                sink.Push( chunkBuf.data(), n );
+            }
+        }
 
         try
         {
@@ -307,25 +366,10 @@ std::unique_ptr<Bitmap> PngLoader::Load()
             mclog( LogLevel::Warning, "PNG trailer error: %s", e.what() );
         }
 
-        cmsHPROFILE profileIn = BuildColourProfile( ctx.png, ctx.info, m_cicpPrimaries, m_cicpTransfer, m_cicpRange );
-        if( profileIn )
-        {
-            auto profileOut = cmsCreate_sRGBProfile();
-            auto transform = cmsCreateTransform( profileIn, TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
-            if( transform )
-            {
-                CmsTransform( m_td, transform, bmp->Data(), bmp->Data(), PixelCount( bmp->Width(), bmp->Height() ) );
-                cmsDeleteTransform( transform );
-            }
-            else
-            {
-                mclog( LogLevel::Warning, "PNG colour profile not transformable, left uncorrected" );
-            }
-            cmsCloseProfile( profileOut );
-            cmsCloseProfile( profileIn );
-        }
-
-        return bmp;
+        if( transform ) { cmsDeleteTransform( transform ); transform = nullptr; }
+        if( profileIn ) { cmsCloseProfile( profileIn ); profileIn = nullptr; }
+        sink.Finish();
+        return true;
     }
     catch( const PngError& e )
     {
@@ -335,7 +379,11 @@ std::unique_ptr<Bitmap> PngLoader::Load()
     {
         mclog( LogLevel::Error, "PNG decode failed: out of memory for %ux%u image", width, height );
     }
-    return nullptr;
+    if( m_td ) m_td->Sync();
+    if( transform ) cmsDeleteTransform( transform );
+    if( profileIn ) cmsCloseProfile( profileIn );
+    sink.Abort();
+    return false;
 }
 
 void PngLoader::QueryHeader()
@@ -419,17 +467,30 @@ bool PngLoader::IsHdr()
 
 std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
 {
+    BitmapAccumSink sink;
+    if( !LoadChunksHdr( sink, colorspace ) ) return nullptr;
+    return sink.TakeBitmapHdr();
+}
+
+bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
+{
     CheckPanic( m_buf, "Invalid PNG file" );
     QueryHeader();
     m_buf->MakeReady();
 
     PngReadCtx ctx;
     png_uint_32 width = 0, height = 0;
+    struct Slot { std::vector<uint8_t> src; std::vector<half_float::half> out; std::vector<png_bytep> ptrs; };
+    Slot slots[2];
+    cmsToneCurve* linear = nullptr;
+    cmsHPROFILE profileIn = nullptr;
+    cmsHPROFILE profileOut = nullptr;
+    cmsHTRANSFORM transform = nullptr;
     try
     {
         ctx.png = png_create_read_struct( PNG_LIBPNG_VER_STRING, nullptr, &PngThrow, &PngWarn );
         ctx.info = png_create_info_struct( ctx.png );
-        if( !ctx.png || !ctx.info ) return nullptr;
+        if( !ctx.png || !ctx.info ) return false;
 
         png_set_read_fn( ctx.png, this, &PngLoader::ReadFromBuffer );
         png_set_sig_bytes( ctx.png, 8 );
@@ -468,35 +529,33 @@ std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
         default:
             break;
         }
-        png_set_interlace_handling( ctx.png );
+        int interlaceHdr = PNG_INTERLACE_NONE;
+        {
+            png_uint_32 iw, ih; int ib, ic;
+            png_get_IHDR( ctx.png, ctx.info, &iw, &ih, &ib, &ic, &interlaceHdr, nullptr, nullptr );
+        }
+        const bool adam7 = interlaceHdr != PNG_INTERLACE_NONE;
+        int passes = 1;
+        if( adam7 ) passes = png_set_interlace_handling( ctx.png );
         png_read_update_info( ctx.png, ctx.info );
 
         const int orientation = FindPngOrientation( (const uint8_t*)m_buf->data(), m_buf->size() );
         if( orientation ) mclog( LogLevel::Info, "PNG orientation: %d", orientation );
-        auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace, orientation );
 
         const size_t rowBytes = png_get_rowbytes( ctx.png, ctx.info );
-        std::vector<png_byte> rows( rowBytes * height );
-        std::vector<png_bytep> rowPtrs( height );
-        for( png_uint_32 y = 0; y < height; y++ )
-            rowPtrs[y] = rows.data() + (size_t)y * rowBytes;
-        png_read_image( ctx.png, rowPtrs.data() );
+        const png_uint_32 chunkRows = std::clamp( 16384 / width, 1u, height );
 
-        try
+        if( !sink.Begin( width, height, colorspace, orientation, true ) )
         {
-            png_read_end( ctx.png, nullptr );
-        }
-        catch( const PngError& e )
-        {
-            mclog( LogLevel::Warning, "PNG trailer error: %s", e.what() );
+            sink.Abort();
+            return false;
         }
 
-        cmsToneCurve* linear = cmsBuildGamma( nullptr, 1.0 );
+        linear = cmsBuildGamma( nullptr, 1.0 );
         cmsToneCurve* linear3[3] = { linear, linear, linear };
         const cmsCIExyYTRIPLE* dstPrimaries = colorspace == Colorspace::BT2020 ? &primaries2020 : &primaries709;
-        auto profileOut = cmsCreateRGBProfile( &white709, dstPrimaries, linear3 );
+        profileOut = cmsCreateRGBProfile( &white709, dstPrimaries, linear3 );
 
-        cmsHPROFILE profileIn = nullptr;
         if( m_cicpTransfer == 16 || m_cicpTransfer == 18 )
         {
             mclog( LogLevel::Info, "PNG HDR: applying %s transfer function", m_cicpTransfer == 16 ? "PQ" : "HLG" );
@@ -517,7 +576,6 @@ std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
             if( srcPrimaries != dstPrimaries || srcWhite != &white709 ) profileIn = cmsCreateRGBProfile( srcWhite, srcPrimaries, linear3 );
         }
 
-        cmsHTRANSFORM transform = nullptr;
         if( profileIn )
         {
             transform = cmsCreateTransform( profileIn, TYPE_RGBA_FLT, profileOut, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
@@ -544,29 +602,89 @@ std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
             HalfConv::FloatToHalf( scratch.get(), dst, PixelChannelCount( width, rowN ) );
         };
 
-        const png_uint_32 chunkRows = std::min<png_uint_32>( height, std::max<png_uint_32>( 1, 16384 / std::max<png_uint_32>( width, 1 ) ) );
-        for( png_uint_32 y = 0; y < height; y += chunkRows )
+        const uint32_t srcRows = adam7 ? height : chunkRows;
+        for( int i = 0; i < 2; i++ )
         {
-            const png_uint_32 rowN = std::min<png_uint_32>( chunkRows, height - y );
-            const png_byte* src = rows.data() + (size_t)y * rowBytes;
-            half_float::half* dst = hdr->Data() + (size_t)y * width * 4;
-            if( m_td )
+            slots[i].src.resize( ( adam7 && i == 1 ) ? 0 : rowBytes * srcRows );
+            slots[i].out.resize( (size_t)width * 4 * chunkRows );
+            slots[i].ptrs.resize( srcRows );
+        }
+
+        if( adam7 )
+        {
+            for( int pass = 0; pass < passes; pass++ )
             {
-                m_td->Queue( [processChunk, src, dst, rowN] { processChunk( src, dst, rowN ); } );
+                auto& sl = slots[0];
+                for( uint32_t i = 0; i < height; i++ ) sl.ptrs[i] = sl.src.data() + (size_t)i * rowBytes;
+                png_read_rows( ctx.png, sl.ptrs.data(), nullptr, height );
             }
-            else
+            for( png_uint_32 y = 0; y < height; y += chunkRows )
             {
-                processChunk( src, dst, rowN );
+                const uint32_t rowN = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
+                processChunk( slots[0].src.data() + (size_t)y * rowBytes, slots[1].out.data(), rowN );
+                sink.Push( slots[1].out.data(), rowN );
             }
         }
-        if( m_td ) m_td->Sync();
 
-        if( transform ) cmsDeleteTransform( transform );
-        if( profileIn ) cmsCloseProfile( profileIn );
+        uint32_t cur = 0;
+        bool pending = false;
+        uint32_t pendingSlot = 0, pendingRows = 0;
+        if( !adam7 )
+        {
+            for( png_uint_32 y = 0; y < height; y += chunkRows )
+            {
+                auto& sl = slots[cur];
+                const uint32_t rowN = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
+                for( uint32_t i = 0; i < rowN; i++ ) sl.ptrs[i] = sl.src.data() + (size_t)i * rowBytes;
+                png_read_rows( ctx.png, sl.ptrs.data(), nullptr, rowN );
+
+                if( m_td )
+                {
+                    m_td->Sync();
+                    if( pending )
+                    {
+                        sink.Push( slots[pendingSlot].out.data(), pendingRows );
+                        pending = false;
+                    }
+                    const auto* srcPtr = sl.src.data();
+                    auto* dstPtr = sl.out.data();
+                    m_td->Queue( [processChunk, srcPtr, dstPtr, rowN] { processChunk( srcPtr, dstPtr, rowN ); } );
+                    pending = true;
+                    pendingSlot = cur;
+                    pendingRows = rowN;
+                }
+                else
+                {
+                    processChunk( sl.src.data(), sl.out.data(), rowN );
+                    sink.Push( sl.out.data(), rowN );
+                }
+                cur ^= 1;
+            }
+        }
+        if( m_td )
+        {
+            m_td->Sync();
+            if( pending ) sink.Push( slots[pendingSlot].out.data(), pendingRows );
+        }
+
+        try
+        {
+            png_read_end( ctx.png, nullptr );
+        }
+        catch( const PngError& e )
+        {
+            mclog( LogLevel::Warning, "PNG trailer error: %s", e.what() );
+        }
+
+        if( transform ) { cmsDeleteTransform( transform ); transform = nullptr; }
+        if( profileIn ) { cmsCloseProfile( profileIn ); profileIn = nullptr; }
         cmsCloseProfile( profileOut );
+        profileOut = nullptr;
         cmsFreeToneCurve( linear );
+        linear = nullptr;
 
-        return hdr;
+        sink.Finish();
+        return true;
     }
     catch( const PngError& e )
     {
@@ -576,5 +694,11 @@ std::unique_ptr<BitmapHdr> PngLoader::LoadHdr( Colorspace colorspace )
     {
         mclog( LogLevel::Error, "PNG HDR decode failed: out of memory for %ux%u image", width, height );
     }
-    return nullptr;
+    if( m_td ) m_td->Sync();
+    if( transform ) cmsDeleteTransform( transform );
+    if( profileIn ) cmsCloseProfile( profileIn );
+    if( profileOut ) cmsCloseProfile( profileOut );
+    if( linear ) cmsFreeToneCurve( linear );
+    sink.Abort();
+    return false;
 }

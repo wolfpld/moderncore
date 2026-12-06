@@ -25,6 +25,10 @@ public:
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
     [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
 
+    [[nodiscard]] bool LoadChunks( RowSink& sink ) override;
+    [[nodiscard]] bool LoadChunksHdr( RowSink& sink, Colorspace colorspace ) override;
+    [[nodiscard]] bool SupportsChunks() const override { return true; }
+
 private:
     static void ReadFromBuffer( struct png_struct_def* png, unsigned char* data, size_t length );
     void QueryHeader();

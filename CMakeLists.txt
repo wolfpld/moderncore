@@ -713,6 +713,38 @@ if(BUILD_TESTS)
         endif()
     endif()
 
+    # tests - image
+    set(MCOREIMAGE_TESTS_SRC
+        tests/image/RowSink.cpp
+    )
+    add_executable(mcoreimage_tests ${MCOREIMAGE_TESTS_SRC})
+    target_include_directories(mcoreimage_tests PRIVATE
+        ${EXR_INCLUDE_DIRS}
+        ${JPEG_INCLUDE_DIRS}
+        ${PNG_INCLUDE_DIRS}
+        ${TIFF_INCLUDE_DIRS}
+    )
+    target_link_libraries(mcoreimage_tests PRIVATE
+        Catch2::Catch2WithMain
+        ${EXR_LINK_LIBRARIES}
+        ${JPEG_LINK_LIBRARIES}
+        ${LCMS_LINK_LIBRARIES}
+        ${PNG_LINK_LIBRARIES}
+        ${TIFF_LINK_LIBRARIES}
+    )
+    if(NOT BUILD_SHARED_LIBS)
+        target_link_libraries(mcoreimage_tests PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcoreimage>" "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcoreutil>")
+    else()
+        target_link_libraries(mcoreimage_tests PRIVATE mcoreimage mcoreutil)
+    endif()
+
+    if(COVERAGE)
+        catch_discover_tests(mcoreimage_tests
+            PROPERTIES ENVIRONMENT "LLVM_PROFILE_FILE=${COVERAGE_DIR}/mcoreimage_tests.%p.profraw")
+    else()
+        catch_discover_tests(mcoreimage_tests)
+    endif()
+
     # tests - iv
     if(BUILD_IV)
         set(IV_TESTS_SRC

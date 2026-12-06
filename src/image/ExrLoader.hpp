@@ -34,6 +34,9 @@ public:
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
     [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
 
+    [[nodiscard]] bool LoadChunksHdr( RowSink& sink, Colorspace colorspace ) override;
+    [[nodiscard]] bool SupportsChunks() const override { return true; }
+
 private:
     std::unique_ptr<OPENEXR_IMF_INTERNAL_NAMESPACE::IStream> m_stream;
     std::unique_ptr<OPENEXR_IMF_INTERNAL_NAMESPACE::RgbaInputFile> m_exr;

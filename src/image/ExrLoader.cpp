@@ -7,7 +7,10 @@
 
 #include "contrib/half.hpp"
 
+#include "BitmapAccumSink.hpp"
 #include "ExrLoader.hpp"
+#include "RowSink.hpp"
+#include "TonemappingSink.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/Colorspace.hpp"
@@ -19,6 +22,7 @@
 
 static void FixAlpha( half_float::half* ptr, size_t sz )
 {
+    if( !sz ) return;
     ptr += 3;
     do
     {
@@ -134,113 +138,152 @@ bool ExrLoader::IsValid() const
 
 std::unique_ptr<Bitmap> ExrLoader::Load()
 {
-    auto hdr = LoadHdr( Colorspace::BT709 );
-    if( m_td )
-    {
-        auto bmp = std::make_unique<Bitmap>( hdr->Width(), hdr->Height() );
-        auto src = hdr->Data();
-        auto dst = bmp->Data();
-        size_t sz = hdr->Width() * hdr->Height();
-        while( sz > 0 )
-        {
-            const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
-            m_td->Queue( [src, dst, chunk, tonemap = m_tonemap] {
-                ToneMap::Process( tonemap, (uint32_t*)dst, src, chunk );
-            } );
-            src += chunk * 4;
-            dst += chunk * 4;
-            sz -= chunk;
-        }
-        m_td->Sync();
-        return bmp;
-    }
-    else
-    {
-        return hdr->Tonemap( m_tonemap );
-    }
+    BitmapAccumSink acc;
+    TonemappingSink tone( acc, m_tonemap, m_td );
+    if( !LoadChunksHdr( tone, Colorspace::BT709 ) ) return nullptr;
+    return acc.TakeBitmap();
 }
 
 std::unique_ptr<BitmapHdr> ExrLoader::LoadHdr( Colorspace colorspace )
 {
+    BitmapAccumSink sink;
+    if( !LoadChunksHdr( sink, colorspace ) ) return nullptr;
+    return sink.TakeBitmapHdr();
+}
+
+bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
+{
     CheckPanic( m_exr, "Invalid EXR file" );
     CheckPanic( colorspace == Colorspace::BT709 || colorspace == Colorspace::BT2020, "Invalid colorspace" );
 
-    auto dw = m_exr->dataWindow();
-    auto width = dw.max.x - dw.min.x + 1;
-    auto height = dw.max.y - dw.min.y + 1;
-
-    auto bmp = std::make_unique<BitmapHdr>( width, height, colorspace );
-
-    const auto chroma = m_exr->header().findTypedAttribute<OPENEXR_IMF_INTERNAL_NAMESPACE::ChromaticitiesAttribute>( "chromaticities" );
-    if( !chroma && colorspace == Colorspace::BT709 )
+    const auto dw = m_exr->dataWindow();
+    const auto width = dw.max.x - dw.min.x + 1;
+    const auto height = dw.max.y - dw.min.y + 1;
+    if( width < 1 || height < 1 )
     {
-        m_exr->setFrameBuffer( (Imf::Rgba*)bmp->Data() - dw.min.x - dw.min.y * width, 1, width );
-        m_exr->readPixels( dw.min.y, dw.max.y );
-        FixAlpha( bmp->Data(), width * height );
-        return bmp;
+        mclog( LogLevel::Error, "EXR: empty or inverted data window" );
+        sink.Abort();
+        return false;
     }
 
-    std::vector<Imf::Rgba> hdr;
-    hdr.resize( width * height );
-
-    m_exr->setFrameBuffer( hdr.data() - dw.min.x - dw.min.y * width, 1, width );
-    m_exr->readPixels( dw.min.y, dw.max.y );
-
+    cmsHTRANSFORM transform = nullptr;
     cmsHPROFILE profileIn = nullptr;
     cmsHPROFILE profileOut = nullptr;
-    cmsToneCurve* linear = cmsBuildGamma( nullptr, 1 );
-    cmsToneCurve* linear3[3] = { linear, linear, linear };
-
-    if( chroma )
+    std::vector<Imf::Rgba> chunkBuf;
+    std::vector<half_float::half> out;
+    try
     {
-        const auto neutral = m_exr->header().findTypedAttribute<IMATH_NAMESPACE::V2f>( "adoptedNeutral" );
-        const auto white = neutral ? cmsCIExyY { neutral->x, neutral->y, 1 } : cmsCIExyY { 0.3127f, 0.329f, 1 };
+        const auto chroma = m_exr->header().findTypedAttribute<OPENEXR_IMF_INTERNAL_NAMESPACE::ChromaticitiesAttribute>( "chromaticities" );
+        const bool fastPath = !chroma && colorspace == Colorspace::BT709;
 
-        const cmsCIExyYTRIPLE primaries = {
-            { chroma->value().red.x, chroma->value().red.y, 1 },
-            { chroma->value().green.x, chroma->value().green.y, 1 },
-            { chroma->value().blue.x, chroma->value().blue.y, 1 }
-        };
-
-        profileIn = cmsCreateRGBProfile( &white, &primaries, linear3 );
-        profileOut = cmsCreateRGBProfile( &white709, colorspace == Colorspace::BT709 ? &primaries709 : &primaries2020, linear3 );
-    }
-    else
-    {
-        profileIn = cmsCreateRGBProfile( &white709, &primaries709, linear3 );
-        profileOut = cmsCreateRGBProfile( &white709, &primaries2020, linear3 );
-    }
-
-    auto transform = cmsCreateTransform( profileIn, TYPE_RGBA_HALF_FLT, profileOut, TYPE_RGBA_HALF_FLT, INTENT_PERCEPTUAL, 0 );
-
-    if( m_td )
-    {
-        auto src = hdr.data();
-        auto dst = bmp->Data();
-        auto sz = width * height;
-        while( sz > 0 )
+        if( !sink.Begin( width, height, colorspace, 0, true ) )
         {
-            auto chunk = std::min<size_t>( sz, 16 * 1024 );
-            m_td->Queue( [src, dst, chunk, transform] {
-                cmsDoTransform( transform, src, dst, chunk );
-                FixAlpha( dst, chunk );
-            } );
-            src += chunk;
-            dst += chunk * 4;
-            sz -= chunk;
+            sink.Abort();
+            return false;
         }
-        m_td->Sync();
+
+        if( !fastPath )
+        {
+            cmsToneCurve* linear = cmsBuildGamma( nullptr, 1 );
+            cmsToneCurve* linear3[3] = { linear, linear, linear };
+            if( chroma )
+            {
+                const auto neutral = m_exr->header().findTypedAttribute<IMATH_NAMESPACE::V2f>( "adoptedNeutral" );
+                const auto white = neutral ? cmsCIExyY { neutral->x, neutral->y, 1 } : cmsCIExyY { 0.3127f, 0.329f, 1 };
+                const cmsCIExyYTRIPLE primaries = {
+                    { chroma->value().red.x, chroma->value().red.y, 1 },
+                    { chroma->value().green.x, chroma->value().green.y, 1 },
+                    { chroma->value().blue.x, chroma->value().blue.y, 1 }
+                };
+                profileIn = cmsCreateRGBProfile( &white, &primaries, linear3 );
+                profileOut = cmsCreateRGBProfile( &white709, colorspace == Colorspace::BT709 ? &primaries709 : &primaries2020, linear3 );
+            }
+            else
+            {
+                profileIn = cmsCreateRGBProfile( &white709, &primaries709, linear3 );
+                profileOut = cmsCreateRGBProfile( &white709, &primaries2020, linear3 );
+            }
+            transform = cmsCreateTransform( profileIn, TYPE_RGBA_HALF_FLT, profileOut, TYPE_RGBA_HALF_FLT, INTENT_PERCEPTUAL, 0 );
+            cmsFreeToneCurve( linear );
+            if( !transform )
+            {
+                mclog( LogLevel::Warning, "EXR: color transform unavailable for declared chromaticities, left uncorrected" );
+                if( profileIn )
+                {
+                    cmsCloseProfile( profileIn );
+                    profileIn = nullptr;
+                }
+                if( profileOut )
+                {
+                    cmsCloseProfile( profileOut );
+                    profileOut = nullptr;
+                }
+            }
+        }
+
+        const auto chunkBudget = (int64_t)( 1024 * 1024 ) / std::max( int64_t( width ) * 8, int64_t( 1 ) );
+        const uint32_t chunkRows = (uint32_t)std::max<int64_t>( 1, std::min<int64_t>( height, chunkBudget ) );
+
+        chunkBuf.resize( (size_t)width * chunkRows );
+        if( !fastPath && transform ) out.resize( (size_t)width * 4 * chunkRows );
+
+        for( int y = 0; y < height; y += chunkRows )
+        {
+            const int n = std::min<int>( chunkRows, height - y );
+            const int scanFirst = dw.min.y + y;
+            m_exr->setFrameBuffer( chunkBuf.data() - dw.min.x - int64_t( scanFirst ) * width, 1, width );
+            m_exr->readPixels( scanFirst, scanFirst + n - 1 );
+
+            if( fastPath || !transform )
+            {
+                FixAlpha( (half_float::half*)chunkBuf.data(), (size_t)width * n );
+                sink.Push( chunkBuf.data(), n );
+            }
+            else
+            {
+                auto dst = out.data();
+                if( m_td )
+                {
+                    auto src = chunkBuf.data();
+                    size_t sz = (size_t)width * n;
+                    size_t off = 0;
+                    while( sz > 0 )
+                    {
+                        const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
+                        m_td->Queue( [src, dst, off, chunk, transform] {
+                            cmsDoTransform( transform, src + off, dst + off * 4, chunk );
+                            FixAlpha( dst + off * 4, chunk );
+                        } );
+                        off += chunk;
+                        sz -= chunk;
+                    }
+                    m_td->Sync();
+                }
+                else
+                {
+                    cmsDoTransform( transform, chunkBuf.data(), dst, (size_t)width * n );
+                    FixAlpha( dst, (size_t)width * n );
+                }
+                sink.Push( dst, n );
+            }
+        }
+
+        sink.Finish();
+
+        if( transform ) cmsDeleteTransform( transform );
+        if( profileIn ) cmsCloseProfile( profileIn );
+        if( profileOut ) cmsCloseProfile( profileOut );
+
+        return true;
     }
-    else
+    catch( const std::exception& ex )
     {
-        cmsDoTransform( transform, hdr.data(), bmp->Data(), width * height );
-        FixAlpha( bmp->Data(), width * height );
+        mclog( LogLevel::Error, "EXR: chunk decode failed: %s", ex.what() );
+        if( m_td ) m_td->Sync();
+        if( transform ) cmsDeleteTransform( transform );
+        if( profileIn ) cmsCloseProfile( profileIn );
+        if( profileOut ) cmsCloseProfile( profileOut );
+        sink.Abort();
+        return false;
     }
-
-    cmsDeleteTransform( transform );
-    cmsCloseProfile( profileIn );
-    cmsCloseProfile( profileOut );
-    cmsFreeToneCurve( linear );
-
-    return bmp;
 }

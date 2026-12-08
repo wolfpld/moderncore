@@ -34,6 +34,7 @@ The following types of image files can be viewed with ModernCore:
 - PIC (Softimage),
 - PPM and PGM (only binary),
 - TIFF,
+- DICOM (uncompressed only),
 - WebP (with animations),
 - PDF,
 - SVG.

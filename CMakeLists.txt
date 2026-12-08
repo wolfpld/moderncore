@@ -265,6 +265,7 @@ endif()
 set(MCOREIMAGE_SRC
     contrib/bcdec.c
     src/image/DdsLoader.cpp
+    src/image/DicomLoader.cpp
     src/image/ExrLoader.cpp
     src/image/HeifLoader.cpp
     src/image/ImageLoader.cpp

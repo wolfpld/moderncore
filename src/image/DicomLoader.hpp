@@ -34,6 +34,8 @@ private:
         uint32_t columns = 0;
         uint32_t samples = 1;
         uint32_t bitsAllocated = 0;
+        uint32_t bitsStored = 0;
+        uint32_t highBit = UINT32_MAX;
         uint32_t frames = 1;
         uint32_t planar = 0;
         bool pixelSigned = false;

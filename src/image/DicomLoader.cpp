@@ -22,6 +22,8 @@ enum Tag: uint32_t
     TagRows                  = 0x00280010,
     TagColumns               = 0x00280011,
     TagBitsAllocated         = 0x00280100,
+    TagBitsStored            = 0x00280101,
+    TagHighBit               = 0x00280102,
     TagPixelRepresentation   = 0x00280103,
     TagWindowCenter          = 0x00281050,
     TagWindowWidth           = 0x00281051,
@@ -271,6 +273,8 @@ bool DicomLoader::ParseDataset( Info& info, const uint8_t* data, size_t size, si
         case TagRows:                if( len >= 2 ) info.rows = ReadU16( val, big ); break;
         case TagColumns:             if( len >= 2 ) info.columns = ReadU16( val, big ); break;
         case TagBitsAllocated:       if( len >= 2 ) info.bitsAllocated = ReadU16( val, big ); break;
+        case TagBitsStored:          if( len >= 2 ) info.bitsStored = ReadU16( val, big ); break;
+        case TagHighBit:             if( len >= 2 ) info.highBit = ReadU16( val, big ); break;
         case TagSamplesPerPixel:     if( len >= 2 ) info.samples = ReadU16( val, big ); break;
         case TagPlanarConfiguration: if( len >= 2 ) info.planar = ReadU16( val, big ); break;
         case TagPixelRepresentation: if( len >= 2 ) info.pixelSigned = ReadU16( val, big ) != 0; break;
@@ -312,6 +316,8 @@ bool DicomLoader::ParseDataset( Info& info, const uint8_t* data, size_t size, si
             info.hasWindow = haveCenter && haveWidth;
             info.pixelFound = true;
             info.big = big;
+            if( info.bitsStored == 0 ) info.bitsStored = info.bitsAllocated;
+            if( info.highBit == UINT32_MAX ) info.highBit = info.bitsStored > 0 ? info.bitsStored - 1 : 0;
             return true;
         default: break;
         }
@@ -327,6 +333,8 @@ bool DicomLoader::ValidateInfo( const Info& info )
     if( !info.pixelFound ) return false;
     if( info.rows == 0 || info.columns == 0 ) return false;
     if( info.bitsAllocated != 8 && info.bitsAllocated != 16 ) return false;
+    if( info.bitsStored == 0 || info.bitsStored > info.bitsAllocated ) return false;
+    if( info.highBit < info.bitsStored - 1 || info.highBit >= info.bitsAllocated ) return false;
 
     if( info.samples == 1 )
     {
@@ -355,6 +363,8 @@ struct Pixel
     uint32_t rows;
     uint32_t columns;
     uint32_t bitsAllocated;
+    uint32_t bitsStored;
+    uint32_t highBit;
     uint32_t planar;
     double slope;
     double intercept;
@@ -377,19 +387,17 @@ void RenderMono( const Pixel& px, const uint8_t* pix, uint32_t* out )
 {
     const size_t count = size_t( px.rows ) * px.columns;
     const bool b16 = px.bitsAllocated == 16;
+    const uint32_t shift = px.highBit + 1 - px.bitsStored;
+    const uint32_t mask = ( 1u << px.bitsStored ) - 1u;
+    const uint32_t signBit = 1u << ( px.bitsStored - 1 );
 
     auto ValueAt = [&]( size_t i ) -> double
     {
-        double v;
-        if( b16 )
-        {
-            const uint16_t raw = ReadU16( pix + i * 2, px.big );
-            v = px.pixelSigned ? double( int16_t( raw ) ) : double( raw );
-        }
-        else
-        {
-            v = px.pixelSigned ? double( int8_t( pix[i] ) ) : double( pix[i] );
-        }
+        const uint32_t raw = b16 ? ReadU16( pix + i * 2, px.big ) : pix[i];
+        const uint32_t sample = ( raw >> shift ) & mask;
+        const double v = px.pixelSigned && ( sample & signBit )
+            ? double( int32_t( sample ) - int32_t( 1u << px.bitsStored ) )
+            : double( sample );
         return v * px.slope + px.intercept;
     };
 
@@ -486,6 +494,8 @@ std::unique_ptr<Bitmap> DicomLoader::Load()
     px.rows = m_info.rows;
     px.columns = m_info.columns;
     px.bitsAllocated = m_info.bitsAllocated;
+    px.bitsStored = m_info.bitsStored;
+    px.highBit = m_info.highBit;
     px.planar = m_info.planar;
     px.slope = m_info.rescaleSlope;
     px.intercept = m_info.rescaleIntercept;

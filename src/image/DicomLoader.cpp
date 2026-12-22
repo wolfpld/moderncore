@@ -71,7 +71,8 @@ double ParseFirstNumber( const uint8_t* v, size_t len, bool* ok = nullptr )
     size_t i = 0;
     while( i + 1 < sizeof( buf ) && i < len && v[i] != '\\' && v[i] != 0 )
     {
-        buf[i] = char( v[i++] );
+        buf[i] = char( v[i] );
+        i++;
     }
     buf[i] = 0;
 

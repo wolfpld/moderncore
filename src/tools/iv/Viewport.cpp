@@ -916,30 +916,85 @@ void Viewport::SetMousePointer()
     }
 }
 
+static std::shared_ptr<BitmapAnim> CropAnimation( const std::shared_ptr<BitmapAnim>& anim, const VkRect2D& clip )
+{
+    if( !anim || anim->FrameCount() == 0 ) return {};
+
+    const auto& first = anim->GetFrame( 0 );
+    if( !first.bmp ) return {};
+    const uint32_t width = first.bmp->Width();
+    const uint32_t height = first.bmp->Height();
+
+    const bool crop = clip.offset.x != 0 || clip.offset.y != 0 ||
+                      clip.extent.width != width || clip.extent.height != height;
+    if( !crop ) return anim;
+
+    if( clip.offset.x < 0 || clip.offset.y < 0 || clip.extent.width == 0 || clip.extent.height == 0 ) return {};
+    if( uint64_t( clip.offset.x ) + clip.extent.width > width ||
+        uint64_t( clip.offset.y ) + clip.extent.height > height ) return {};
+
+    auto cropped = std::make_shared<BitmapAnim>( uint32_t( anim->FrameCount() ) );
+    for( size_t i = 0; i < anim->FrameCount(); i++ )
+    {
+        const auto& frame = anim->GetFrame( i );
+        if( !frame.bmp || frame.bmp->Width() != width || frame.bmp->Height() != height ) return {};
+
+        auto bmp = std::make_shared<Bitmap>( clip.extent.width, clip.extent.height );
+        for( uint32_t y = 0; y < clip.extent.height; y++ )
+        {
+            memcpy( bmp->Data() + size_t( y ) * clip.extent.width * 4,
+                    frame.bmp->Data() + ( size_t( y + clip.offset.y ) * width + clip.offset.x ) * 4,
+                    size_t( clip.extent.width ) * 4 );
+        }
+        cropped->AddFrame( std::move( bmp ), frame.delay_us );
+    }
+    return cropped;
+}
+
 bool Viewport::SendClipboard( const char* mimeType, int32_t fd )
 {
-    if( !m_clipboard ) return false;
+    if( !m_clipboard && !m_clipboardAnim ) return false;
     ZoneScoped;
 
-    if( strcmp( mimeType, "image/png" ) == 0 )
+    if( strcmp( mimeType, "image/apng" ) == 0 )
+    {
+        if( !m_clipboardAnim ) return false;
+        auto anim = m_clipboardAnim;
+        std::thread thread( [anim = std::move( anim ), fd]() {
+            ZoneScoped;
+            signal( SIGPIPE, SIG_IGN );
+            anim->SaveApng( fd, 1 );
+            close( fd );
+        } );
+        thread.detach();
+    }
+    else if( strcmp( mimeType, "image/png" ) == 0 )
     {
         std::shared_ptr<Bitmap> bmp;
-        if( m_clipboard->Format() == SdrFormat )
+        if( m_clipboardAnim )
         {
-            bmp = m_clipboard->ReadbackSdr( *m_device );
+            bmp = m_clipboardAnim->GetFrame( 0 ).bmp;
         }
-        else
+        else if( m_clipboard )
         {
-            auto hdr = m_clipboard->ReadbackHdr( *m_device );
-            hdr->SetColorspace( Colorspace::BT709, m_td.get() );
-            bmp = hdr->Tonemap( ToneMap::Operator::PbrNeutral );
-        }
+            if( m_clipboard->Format() == SdrFormat )
+            {
+                bmp = m_clipboard->ReadbackSdr( *m_device );
+            }
+            else
+            {
+                auto hdr = m_clipboard->ReadbackHdr( *m_device );
+                hdr->SetColorspace( Colorspace::BT709, m_td.get() );
+                bmp = hdr->Tonemap( ToneMap::Operator::PbrNeutral );
+            }
 
-        if( m_clipboardClip.offset.x != 0 || m_clipboardClip.offset.y != 0 ||
-            m_clipboardClip.extent.width != bmp->Width() || m_clipboardClip.extent.height != bmp->Height() )
-        {
-            bmp->Crop( m_clipboardClip.offset.x, m_clipboardClip.offset.y, m_clipboardClip.extent.width, m_clipboardClip.extent.height );
+            if( m_clipboardClip.offset.x != 0 || m_clipboardClip.offset.y != 0 ||
+                m_clipboardClip.extent.width != bmp->Width() || m_clipboardClip.extent.height != bmp->Height() )
+            {
+                bmp->Crop( m_clipboardClip.offset.x, m_clipboardClip.offset.y, m_clipboardClip.extent.width, m_clipboardClip.extent.height );
+            }
         }
+        if( !bmp ) return false;
 
         std::thread thread( [bmp = std::move( bmp ), fd]() {
             ZoneScoped;
@@ -951,9 +1006,9 @@ bool Viewport::SendClipboard( const char* mimeType, int32_t fd )
     }
     else if( strcmp( mimeType, "image/x-exr" ) == 0 )
     {
-        if( m_clipboard->Format() != HdrFormat )
+        if( !m_clipboard || m_clipboard->Format() != HdrFormat )
         {
-            mclog( LogLevel::Error, "Format %s requested but clipboard contains SDR image.", mimeType );
+            mclog( LogLevel::Error, "Format %s requested but clipboard contains no HDR image.", mimeType );
             return false;
         }
 
@@ -997,13 +1052,60 @@ bool Viewport::SendClipboard( const char* mimeType, int32_t fd )
 void Viewport::CancelClipboard()
 {
     m_clipboard.reset();
+    m_clipboardAnim.reset();
     m_clipboardOrigin.clear();
+}
+
+bool Viewport::CopyToClipboard( std::shared_ptr<BitmapAnim> anim )
+{
+    if( !anim || anim->FrameCount() == 0 ) return false;
+
+    m_view->lock();
+    const auto clip = m_selection->GetSelection();
+    m_view->unlock();
+
+    auto cropped = CropAnimation( anim, clip );
+    if( !cropped ) return false;
+
+    m_clipboard.reset();
+    m_clipboardAnim = std::move( cropped );
+    const auto& frame = m_clipboardAnim->GetFrame( 0 );
+    m_clipboardClip = { { 0, 0 }, { frame.bmp->Width(), frame.bmp->Height() } };
+
+    static constexpr WaylandDataSource::Listener listener = {
+        .OnSend = Method( SendClipboard ),
+        .OnCancelled = Method( CancelClipboard )
+    };
+
+    std::vector<const char*> mime;
+    if( !m_origin.empty() )
+    {
+        mime.emplace_back( "application/x-kde-suggestedfilename" );
+        const auto dot = m_origin.find_last_of( '.' );
+        m_clipboardOrigin = dot == std::string::npos ? m_origin + ".apng" : m_origin.substr( 0, dot ) + ".apng";
+    }
+    mime.emplace_back( "image/apng" );
+    mime.emplace_back( "image/png" );
+    m_window->SetClipboard( mime.data(), mime.size(), &listener, this );
+
+    return true;
 }
 
 bool Viewport::CopyToClipboard( std::shared_ptr<ImageModel> image )
 {
-    m_clipboard = image ? std::move( image ) : m_view->GetImage();
-    if( !m_clipboard ) return false;
+    if( !image )
+    {
+        if( m_view->IsAnimated() )
+        {
+            auto anim = m_view->SnapshotAnimation();
+            if( anim ) return CopyToClipboard( std::move( anim ) );
+        }
+        image = m_view->GetImage();
+    }
+    if( !image ) return false;
+
+    m_clipboardAnim.reset();
+    m_clipboard = std::move( image );
     m_view->lock();
     m_clipboardClip = m_selection->GetSelection();
     m_view->unlock();
@@ -1221,6 +1323,7 @@ void Viewport::PasteClipboard()
     }
 
     constexpr std::array acceptedMimeTypes = {
+        "image/apng",
         "image/x-exr",
         "image/png"
     };

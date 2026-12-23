@@ -12,6 +12,7 @@
 #include "util/Vector2.hpp"
 
 class Background;
+class BitmapAnim;
 class BusyIndicator;
 class DataBuffer;
 class ImageView;
@@ -75,6 +76,7 @@ private:
     void CancelClipboard();
 
     bool CopyToClipboard( std::shared_ptr<ImageModel> image = nullptr );
+    bool CopyToClipboard( std::shared_ptr<BitmapAnim> anim );
     void CutSelection();
 
     void ImageHandler( int64_t id, ImageProvider::Result result, const ImageProvider::ReturnData& data );
@@ -106,6 +108,7 @@ private:
     uint64_t m_animToken = 0;
 
     std::shared_ptr<ImageModel> m_clipboard;
+    std::shared_ptr<BitmapAnim> m_clipboardAnim;
     std::string m_clipboardOrigin;
     VkRect2D m_clipboardClip;
 

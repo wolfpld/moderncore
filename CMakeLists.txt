@@ -94,7 +94,7 @@ set(BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS_SAVE})
 
 pkg_check_modules(CAIRO REQUIRED cairo)
 pkg_check_modules(EXR REQUIRED OpenEXR)
-pkg_check_modules(HEIF REQUIRED libheif)
+pkg_check_modules(HEIF REQUIRED libheif>=1.23.7)
 pkg_check_modules(JPEG REQUIRED libjpeg)
 pkg_check_modules(JXL REQUIRED libjxl libjxl_threads libjxl_cms)
 pkg_check_modules(LCMS REQUIRED lcms2)

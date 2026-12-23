@@ -9,14 +9,17 @@
 #include "util/NoCopy.hpp"
 
 class Bitmap;
+class BitmapAnim;
 class BitmapHdr;
 class FileBuffer;
 class FileWrapper;
 class TaskDispatch;
 
 struct heif_context;
+struct heif_decoding_options;
 struct heif_image;
 struct heif_image_handle;
+struct heif_track;
 struct heif_color_profile_nclx;
 
 class HeifLoader : public ImageLoader
@@ -36,18 +39,25 @@ public:
     static bool IsValidSignature( const uint8_t* buf, size_t size );
 
     [[nodiscard]] bool IsValid() const override;
+    [[nodiscard]] bool IsAnimated() override;
     [[nodiscard]] bool IsHdr() override;
 
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
+    [[nodiscard]] std::unique_ptr<BitmapAnim> LoadAnim() override;
     [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
 
 private:
     [[nodiscard]] bool Open();
 
     void ResetDecode();
+    void ClearSequenceProfile();
     [[nodiscard]] bool ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGainMap );
     [[nodiscard]] bool SetupDecode( bool hdr, Colorspace colorspace );
+    [[nodiscard]] heif_image* DecodeSequenceFirstImage( heif_track*& track, heif_decoding_options*& opts, bool& rgb );
+    [[nodiscard]] std::unique_ptr<Bitmap> ConvertCurrentFrameToBitmap( bool hdr );
     [[nodiscard]] std::unique_ptr<BitmapHdr> ConvertCurrentImageToHdr( Colorspace colorspace );
+    void ConvertSdrChunk( uint32_t* out, size_t chunk, size_t offset );
+    void ConvertHdrChunk( uint32_t* out, size_t chunk, size_t offset );
 
     void LoadYCbCr( float* ptr, size_t sz, size_t offset );
     void LoadRGB( float* ptr, size_t sz, size_t offset );
@@ -59,6 +69,10 @@ private:
 
     bool m_valid;
     bool m_opened;
+    bool m_isSequence;
+    bool m_sequenceProbeKnown;
+    bool m_sequenceHdr;
+    bool m_sequenceRgb;
     ToneMap::Operator m_tonemap;
     std::shared_ptr<FileWrapper> m_file;
     std::unique_ptr<FileBuffer> m_buf;

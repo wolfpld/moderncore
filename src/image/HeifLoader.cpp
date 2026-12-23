@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <libheif/heif.h>
+#include <libheif/heif_sequences.h>
 #include <lcms2.h>
 #include <pugixml.hpp>
 #include <stb_image_resize2.h>
@@ -10,6 +11,7 @@
 #include "HeifLoader.hpp"
 #include "util/Alloca.h"
 #include "util/Bitmap.hpp"
+#include "util/BitmapAnim.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
@@ -111,6 +113,89 @@ static void ApplyGainMap( float* ptr, size_t sz, const float* gptr, float headro
     }
 }
 
+static bool IsSupportedHeifFiletype( const uint8_t* buf, size_t size )
+{
+    if( size < 12 ) return false;
+    const auto res = heif_check_filetype( buf, size );
+    if( res == heif_filetype_yes_supported || res == heif_filetype_maybe ) return true;
+    if( res == heif_filetype_yes_unsupported )
+    {
+        const char* mime = heif_get_file_mime_type( buf, size );
+        return mime &&
+            ( strcmp( mime, "image/avif-sequence" ) == 0 ||
+              strcmp( mime, "image/heic-sequence" ) == 0 ||
+              strcmp( mime, "image/heif-sequence" ) == 0 );
+    }
+    return false;
+}
+
+static bool IsHdrTransfer( const heif_color_profile_nclx* nclx )
+{
+    return nclx &&
+        ( nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_PQ ||
+          nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_HLG );
+}
+
+static bool ImageHasHdrTransfer( heif_image* image )
+{
+    heif_color_profile_nclx* nclx = nullptr;
+    if( heif_image_get_nclx_color_profile( image, &nclx ).code != heif_error_Ok || !nclx ) return false;
+    const bool hdr = IsHdrTransfer( nclx );
+    heif_nclx_color_profile_free( nclx );
+    return hdr;
+}
+
+namespace
+{
+struct SequenceProbe
+{
+    bool ok = false;
+    bool hdr = false;
+    bool rgb = false;
+};
+}
+
+static SequenceProbe ProbeSequence( const char* data, size_t size )
+{
+    SequenceProbe result;
+    heif_context* ctx = heif_context_alloc();
+    if( heif_context_read_from_memory_without_copy( ctx, data, size, nullptr ).code != heif_error_Ok )
+    {
+        heif_context_free( ctx );
+        return result;
+    }
+
+    heif_track* track = heif_context_get_track( ctx, 0 );
+    if( !track )
+    {
+        heif_context_free( ctx );
+        return result;
+    }
+
+    auto* opts = heif_decoding_options_alloc();
+    opts->ignore_sequence_editlist = 1;
+    opts->output_image_nclx_profile_passthrough = 1;
+
+    heif_image* image = nullptr;
+    const auto err = heif_track_decode_next_image( track, &image, heif_colorspace_YCbCr, heif_chroma_444, opts );
+    if( err.code == heif_error_Ok && image )
+    {
+        heif_color_profile_nclx* nclx = nullptr;
+        if( heif_image_get_nclx_color_profile( image, &nclx ).code == heif_error_Ok && nclx )
+        {
+            result.rgb = nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR;
+            result.hdr = IsHdrTransfer( nclx );
+            heif_nclx_color_profile_free( nclx );
+        }
+        result.ok = true;
+        heif_image_release( image );
+    }
+
+    heif_decoding_options_free( opts );
+    heif_track_release( track );
+    heif_context_free( ctx );
+    return result;
+}
 
 static void QuantizeRgba( const float* in, uint8_t* out, size_t n )
 {
@@ -126,10 +211,13 @@ static void QuantizeRgba( const float* in, uint8_t* out, size_t n )
     }
 }
 
-
 HeifLoader::HeifLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_opened( false )
+    , m_isSequence( false )
+    , m_sequenceProbeKnown( false )
+    , m_sequenceHdr( false )
+    , m_sequenceRgb( false )
     , m_tonemap( tonemap )
     , m_file( std::move( file ) )
     , m_ctx( nullptr )
@@ -153,11 +241,8 @@ HeifLoader::HeifLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator ton
 {
     fseek( *m_file, 0, SEEK_SET );
     uint8_t hdr[12];
-    if( fread( hdr, 1, 12, *m_file ) == 12 )
-    {
-        const auto res = heif_check_filetype( hdr, 12 );
-        m_valid = res == heif_filetype_yes_supported || res == heif_filetype_maybe;
-    }
+    const auto read = fread( hdr, 1, 12, *m_file );
+    m_valid = IsSupportedHeifFiletype( hdr, read );
 }
 
 HeifLoader::~HeifLoader()
@@ -176,9 +261,7 @@ HeifLoader::~HeifLoader()
 
 bool HeifLoader::IsValidSignature( const uint8_t* buf, size_t size )
 {
-    if( size < 12 ) return false;
-    const auto res = heif_check_filetype( buf, size );
-    return res == heif_filetype_yes_supported || res == heif_filetype_maybe;
+    return IsSupportedHeifFiletype( buf, size );
 }
 
 bool HeifLoader::IsValid() const
@@ -186,22 +269,55 @@ bool HeifLoader::IsValid() const
     return m_valid;
 }
 
+bool HeifLoader::IsAnimated()
+{
+    if( !m_opened && !Open() ) return false;
+    return m_isSequence;
+}
+
 bool HeifLoader::IsHdr()
 {
     if( !m_opened && !Open() ) return false;
-    if( m_handleGainMap ) return true;
-    if( m_nclx )
+
+    if( m_isSequence )
     {
-        return
-            m_nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_PQ ||
-            m_nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_HLG;
+        if( !m_sequenceProbeKnown )
+        {
+            const auto probe = ProbeSequence( m_buf->data(), m_buf->size() );
+            m_sequenceProbeKnown = probe.ok;
+            m_sequenceHdr = probe.hdr;
+            m_sequenceRgb = probe.rgb;
+        }
+        return m_sequenceHdr;
     }
-    return false;
+
+    if( m_handleGainMap ) return true;
+    return IsHdrTransfer( m_nclx );
 }
 
 std::unique_ptr<Bitmap> HeifLoader::Load()
 {
     if( !m_opened && !Open() ) return nullptr;
+
+    if( m_isSequence )
+    {
+        heif_track* track = nullptr;
+        heif_decoding_options* opts = nullptr;
+        bool rgb = false;
+        auto image = DecodeSequenceFirstImage( track, opts, rgb );
+        if( !image ) return nullptr;
+
+        const bool hdr = ImageHasHdrTransfer( image );
+        ResetDecode();
+        ClearSequenceProfile();
+        m_image = image;
+        std::unique_ptr<Bitmap> bmp;
+        if( ConfigureDecode( hdr, Colorspace::BT709, false ) ) bmp = ConvertCurrentFrameToBitmap( hdr );
+        ResetDecode();
+        if( track ) heif_track_release( track );
+        if( opts ) heif_decoding_options_free( opts );
+        return bmp;
+    }
 
     if( !IsHdr() || m_handleGainMap )
     {
@@ -277,9 +393,97 @@ std::unique_ptr<Bitmap> HeifLoader::Load()
     }
 }
 
+std::unique_ptr<BitmapAnim> HeifLoader::LoadAnim()
+{
+    if( !m_opened && !Open() ) return nullptr;
+    if( !m_isSequence ) return nullptr;
+
+    heif_track* track = nullptr;
+    heif_decoding_options* opts = nullptr;
+    bool rgb = false;
+    auto image = DecodeSequenceFirstImage( track, opts, rgb );
+    if( !image ) return nullptr;
+
+    const uint32_t timescale = heif_track_get_timescale( track );
+    auto anim = std::make_unique<BitmapAnim>( 0 );
+
+    const auto processFrame = [&]( heif_image* frameImage ) -> bool {
+        const uint32_t duration = heif_image_get_duration( frameImage );
+        const bool hdr = ImageHasHdrTransfer( frameImage );
+
+        ResetDecode();
+        ClearSequenceProfile();
+        m_image = frameImage;
+        if( !ConfigureDecode( hdr, Colorspace::BT709, false ) ) return false;
+
+        auto bmp = ConvertCurrentFrameToBitmap( hdr );
+        if( !bmp ) return false;
+
+        uint64_t delayUs = 0;
+        if( timescale > 0 ) delayUs = uint64_t( duration ) * 1000000ull / timescale;
+        anim->AddFrame( std::shared_ptr<Bitmap>( std::move( bmp ) ), delayUs > UINT32_MAX ? UINT32_MAX : uint32_t( delayUs ) );
+        ResetDecode();
+        return true;
+    };
+
+    bool ok = processFrame( image );
+    while( ok )
+    {
+        heif_image* next = nullptr;
+        const bool hasAlpha = heif_track_has_alpha_channel( track );
+        heif_chroma chroma = heif_chroma_444;
+        if( rgb )
+        {
+            chroma = hasAlpha ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RRGGBB_LE;
+        }
+        const auto err = heif_track_decode_next_image( track, &next,
+            rgb ? heif_colorspace_RGB : heif_colorspace_YCbCr, chroma, opts );
+        if( err.code == heif_error_End_of_sequence ) break;
+        if( err.code != heif_error_Ok )
+        {
+            mclog( LogLevel::Warning, "HEIF: Sequence decode failed: %s", err.message );
+            if( next ) heif_image_release( next );
+            ok = false;
+            break;
+        }
+        if( !processFrame( next ) )
+        {
+            ok = false;
+            break;
+        }
+    }
+
+    ResetDecode();
+    if( track ) heif_track_release( track );
+    if( opts ) heif_decoding_options_free( opts );
+
+    if( !ok || anim->FrameCount() == 0 ) return nullptr;
+    return anim;
+}
+
 std::unique_ptr<BitmapHdr> HeifLoader::LoadHdr( Colorspace colorspace )
 {
     if( !m_opened && !Open() ) return nullptr;
+
+    if( m_isSequence )
+    {
+        heif_track* track = nullptr;
+        heif_decoding_options* opts = nullptr;
+        bool rgb = false;
+        auto image = DecodeSequenceFirstImage( track, opts, rgb );
+        if( !image ) return nullptr;
+
+        ResetDecode();
+        ClearSequenceProfile();
+        m_image = image;
+        std::unique_ptr<BitmapHdr> bmp;
+        if( ConfigureDecode( true, colorspace, false ) ) bmp = ConvertCurrentImageToHdr( colorspace );
+        ResetDecode();
+        if( track ) heif_track_release( track );
+        if( opts ) heif_decoding_options_free( opts );
+        return bmp;
+    }
+
     if( !SetupDecode( true, colorspace ) ) return nullptr;
     return ConvertCurrentImageToHdr( colorspace );
 }
@@ -324,6 +528,26 @@ bool HeifLoader::Open()
         heif_context_free( m_ctx );
         m_ctx = nullptr;
         return false;
+    }
+
+    if( heif_context_has_sequence( m_ctx ) )
+    {
+        heif_track* track = heif_context_get_track( m_ctx, 0 );
+        if( track )
+        {
+            uint16_t width = 0;
+            uint16_t height = 0;
+            const auto trackErr = heif_track_get_image_resolution( track, &width, &height );
+            heif_track_release( track );
+            if( trackErr.code == heif_error_Ok && width > 0 && height > 0 )
+            {
+                m_isSequence = true;
+                m_width = width;
+                m_height = height;
+                m_opened = true;
+                return true;
+            }
+        }
     }
 
     err = heif_context_get_primary_image_handle( m_ctx, &m_handle );
@@ -421,6 +645,18 @@ bool HeifLoader::Open()
     return true;
 }
 
+void HeifLoader::ClearSequenceProfile()
+{
+    if( m_nclx )
+    {
+        heif_nclx_color_profile_free( m_nclx );
+        m_nclx = nullptr;
+    }
+    delete[] m_iccData;
+    m_iccData = nullptr;
+    m_iccSize = 0;
+}
+
 void HeifLoader::ResetDecode()
 {
     m_identityTransform = false;
@@ -455,7 +691,7 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
     ResetDecode();
 
     m_rgb = m_nclx && m_nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR;
-    const auto rgbChroma = heif_image_handle_has_alpha_channel( m_handle ) ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RRGGBB_LE;
+    const auto rgbChroma = m_handle && heif_image_handle_has_alpha_channel( m_handle ) ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RRGGBB_LE;
     auto* opts = heif_decoding_options_alloc();
     opts->output_image_nclx_profile_passthrough = 1;
     auto err = heif_decode_image( m_handle, &m_image, m_rgb ? heif_colorspace_RGB : heif_colorspace_YCbCr,
@@ -499,7 +735,10 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
         mclog( LogLevel::Info, "HEIF: No nclx color profile found" );
     }
 
-    m_rgb = m_nclx && m_nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR;
+    const auto imgChroma = heif_image_get_chroma_format( m_image );
+    m_rgb = ( m_nclx && m_nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR ) ||
+        imgChroma == heif_chroma_interleaved_RRGGBB_LE ||
+        imgChroma == heif_chroma_interleaved_RRGGBBAA_LE;
     m_colorspace = colorspace;
     m_linearizeFirst = false;
 
@@ -839,6 +1078,164 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
     }
 
     return true;
+}
+
+heif_image* HeifLoader::DecodeSequenceFirstImage( heif_track*& track, heif_decoding_options*& opts, bool& rgb )
+{
+    track = nullptr;
+    opts = nullptr;
+    rgb = false;
+
+    track = heif_context_get_track( m_ctx, 0 );
+    if( !track ) return nullptr;
+
+    opts = heif_decoding_options_alloc();
+    if( !opts )
+    {
+        heif_track_release( track );
+        track = nullptr;
+        return nullptr;
+    }
+    opts->ignore_sequence_editlist = 1;
+    opts->output_image_nclx_profile_passthrough = 1;
+
+    const bool hasAlpha = heif_track_has_alpha_channel( track );
+
+    heif_image* image = nullptr;
+    heif_error err;
+
+    if( m_sequenceProbeKnown )
+    {
+        rgb = m_sequenceRgb;
+        const auto chroma = rgb ?
+            ( hasAlpha ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RRGGBB_LE ) :
+            heif_chroma_444;
+        err = heif_track_decode_next_image( track, &image, rgb ? heif_colorspace_RGB : heif_colorspace_YCbCr, chroma, opts );
+        if( err.code != heif_error_Ok || !image )
+        {
+            mclog( LogLevel::Warning, "HEIF: Failed to decode first sequence frame: %s", err.message );
+            if( image ) heif_image_release( image );
+            heif_decoding_options_free( opts );
+            opts = nullptr;
+            heif_track_release( track );
+            track = nullptr;
+            return nullptr;
+        }
+        return image;
+    }
+
+    err = heif_track_decode_next_image( track, &image, heif_colorspace_YCbCr, heif_chroma_444, opts );
+    if( err.code != heif_error_Ok || !image )
+    {
+        mclog( LogLevel::Warning, "HEIF: Failed to decode first sequence frame: %s", err.message );
+        if( image ) heif_image_release( image );
+        heif_decoding_options_free( opts );
+        opts = nullptr;
+        heif_track_release( track );
+        track = nullptr;
+        return nullptr;
+    }
+
+    heif_color_profile_nclx* nclx = nullptr;
+    if( heif_image_get_nclx_color_profile( image, &nclx ).code == heif_error_Ok && nclx )
+    {
+        rgb = nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR;
+        m_sequenceHdr = IsHdrTransfer( nclx );
+        heif_nclx_color_profile_free( nclx );
+    }
+    m_sequenceProbeKnown = true;
+    m_sequenceRgb = rgb;
+
+    if( rgb )
+    {
+        heif_image_release( image );
+        image = nullptr;
+
+        heif_context* probeCtx = heif_context_alloc();
+        heif_track* rgbTrack = nullptr;
+        if( probeCtx && heif_context_read_from_memory_without_copy( probeCtx, m_buf->data(), m_buf->size(), nullptr ).code == heif_error_Ok )
+        {
+            rgbTrack = heif_context_get_track( probeCtx, 0 );
+        }
+        if( rgbTrack )
+        {
+            const auto chroma = hasAlpha ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RRGGBB_LE;
+            err = heif_track_decode_next_image( rgbTrack, &image, heif_colorspace_RGB, chroma, opts );
+            if( err.code != heif_error_Ok || !image )
+            {
+                mclog( LogLevel::Warning, "HEIF: Failed to decode first sequence frame: %s", err.message );
+                if( image ) heif_image_release( image );
+                image = nullptr;
+            }
+            heif_track_release( rgbTrack );
+        }
+        if( probeCtx ) heif_context_free( probeCtx );
+
+        if( !image )
+        {
+            heif_decoding_options_free( opts );
+            opts = nullptr;
+            heif_track_release( track );
+            track = nullptr;
+            return nullptr;
+        }
+    }
+
+    return image;
+}
+
+void HeifLoader::ConvertSdrChunk( uint32_t* out, size_t chunk, size_t offset )
+{
+    auto ptr = (float*)alloca( chunk * 4 * sizeof( float ) );
+    LoadYCbCr( ptr, chunk, offset );
+    ConvertYCbCrToRGB( ptr, chunk );
+    if( m_identityTransform ) QuantizeRgba( ptr, (uint8_t*)out, chunk );
+    else if( !m_fast || !m_fast->RunCodedToU8( nullptr, ptr, (uint8_t*)out, chunk ) ) cmsDoTransform( m_transform, ptr, out, chunk );
+}
+
+void HeifLoader::ConvertHdrChunk( uint32_t* out, size_t chunk, size_t offset )
+{
+    auto ptr = (float*)alloca( chunk * 4 * sizeof( float ) );
+    LoadYCbCr( ptr, chunk, offset );
+    ConvertYCbCrToRGB( ptr, chunk );
+    TransformAndTransfer( ptr, chunk, offset );
+    ToneMap::Process( m_tonemap, out, ptr, chunk );
+}
+
+std::unique_ptr<Bitmap> HeifLoader::ConvertCurrentFrameToBitmap( bool hdr )
+{
+    auto bmp = std::make_unique<Bitmap>( m_width, m_height );
+    auto out = (uint32_t*)bmp->Data();
+    size_t offset = 0;
+    size_t sz = size_t( m_width ) * m_height;
+    if( m_td )
+    {
+        while( sz > 0 )
+        {
+            const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
+            m_td->Queue( [this, out, chunk, offset, hdr] {
+                if( hdr ) ConvertHdrChunk( out, chunk, offset );
+                else ConvertSdrChunk( out, chunk, offset );
+            } );
+            out += chunk;
+            sz -= chunk;
+            offset += chunk;
+        }
+        m_td->Sync();
+    }
+    else
+    {
+        while( sz > 0 )
+        {
+            const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
+            if( hdr ) ConvertHdrChunk( out, chunk, offset );
+            else ConvertSdrChunk( out, chunk, offset );
+            out += chunk;
+            sz -= chunk;
+            offset += chunk;
+        }
+    }
+    return bmp;
 }
 
 template<typename T>

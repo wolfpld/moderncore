@@ -18,8 +18,8 @@ The following types of image files can be viewed with ModernCore:
 
 - BC (Block Compression, also known as DXTC, S3TC), in DDS container,
 - OpenEXR,
-- HEIC,
-- AVIF,
+- HEIC (with animations),
+- AVIF (with animations),
 - JPEG,
 - JPEG XL (with animations),
 - PCX,

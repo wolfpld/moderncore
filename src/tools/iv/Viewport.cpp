@@ -24,6 +24,7 @@
 #include "image/ImageLoader.hpp"
 #include "image/vector/SvgImage.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapAnim.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/Config.hpp"
 #include "util/EmbedData.hpp"
@@ -1069,6 +1070,15 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
             width = data.chunkedWidth;
             height = data.chunkedHeight;
             m_window->EnableHdr( data.chunked->Format() == HdrFormat );
+        }
+        else if( data.anim )
+        {
+            // Animation playback is not wired into ImageView yet; show the first frame.
+            const auto& frame = data.anim->GetFrame( 0 );
+            m_view->SetBitmap( frame.bmp, *m_td, true );
+            width = frame.bmp->Width();
+            height = frame.bmp->Height();
+            m_window->EnableHdr( false );
         }
         else if( data.bitmap )
         {

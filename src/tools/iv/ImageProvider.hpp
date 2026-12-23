@@ -12,6 +12,7 @@
 #include <vector>
 
 class Bitmap;
+class BitmapAnim;
 class BitmapHdr;
 class DataBuffer;
 class TaskDispatch;
@@ -38,6 +39,7 @@ public:
     {
         std::shared_ptr<Bitmap> bitmap;
         std::shared_ptr<BitmapHdr> bitmapHdr;
+        std::shared_ptr<BitmapAnim> anim;
         std::string origin;
         Flags flags;
         struct timespec mtime;

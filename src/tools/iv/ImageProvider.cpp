@@ -6,6 +6,7 @@
 #include "image/ImageLoader.hpp"
 #include "image/PngLoader.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapAnim.hpp"
 #include "contrib/half.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/Logs.hpp"
@@ -203,6 +204,7 @@ void ImageProvider::Worker()
         ZoneScopedN( "Image load" );
         std::unique_ptr<Bitmap> bitmap;
         std::unique_ptr<BitmapHdr> bitmapHdr;
+        std::unique_ptr<BitmapAnim> anim;
         struct timespec mtime = {};
 
         std::shared_ptr<DataBuffer> buffer;
@@ -257,7 +259,20 @@ void ImageProvider::Worker()
 
         if( loader && !chunkedTex )
         {
-            if( loader->IsHdr() && ( job.hdr || loader->PreferHdr() ) )
+            if( loader->IsAnimated() )
+            {
+                anim = loader->LoadAnim();
+                if( anim && anim->FrameCount() > 0 )
+                {
+                    anim->NormalizeSize();
+                }
+                else
+                {
+                    anim.reset();
+                }
+            }
+
+            if( !anim && loader->IsHdr() && ( job.hdr || loader->PreferHdr() ) )
             {
                 bitmapHdr = loader->LoadHdr( job.hdr ? Colorspace::BT2020 : Colorspace::BT709 );
                 if( bitmapHdr && !job.hdr )
@@ -279,7 +294,7 @@ void ImageProvider::Worker()
                     m_td.Sync();
                 }
             }
-            else
+            else if( !anim )
             {
                 bitmap = loader->Load();
             }
@@ -293,6 +308,7 @@ void ImageProvider::Worker()
             chunkedFences.clear();
             bitmap.reset();
             bitmapHdr.reset();
+            anim.reset();
         }
 
         lock.lock();
@@ -314,6 +330,17 @@ void ImageProvider::Worker()
                 .chunkedFences = std::move( chunkedFences ),
                 .chunkedWidth = chunkedW,
                 .chunkedHeight = chunkedH
+            } );
+        }
+        else if( anim )
+        {
+            const auto& frame = anim->GetFrame( 0 );
+            mclog( LogLevel::Info, "Animated image loaded: %ux%u, %zu frames", frame.bmp->Width(), frame.bmp->Height(), anim->FrameCount() );
+            job.callback( job.userData, job.id, Result::Success, {
+                .anim = std::move( anim ),
+                .origin = job.path,
+                .flags = job.flags,
+                .mtime = mtime
             } );
         }
         else if( bitmap || bitmapHdr )

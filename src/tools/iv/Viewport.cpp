@@ -154,6 +154,11 @@ Viewport::Viewport( WaylandDisplay& display, VlkInstance& vkInstance, int gpu, b
 
 Viewport::~Viewport()
 {
+    {
+        std::lock_guard lock( m_lock );
+        StopAnimationTimer();
+    }
+
     const auto winSize = m_window->GetSizeFloating();
     const auto maximized = m_window->IsMaximized();
 
@@ -182,11 +187,13 @@ void Viewport::LoadImage( const char* path, bool scanDirectory )
 {
     ZoneScoped;
     std::lock_guard lock( m_lock );
+    StopAnimationTimer();
     const auto id = m_provider->LoadImage( path, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, {}, m_view->ChunkSinkFactory() );
     ZoneTextF( "id %ld", id );
 
-    if( m_currentJob != -1 ) m_provider->Cancel( m_currentJob );
+    const auto oldJob = m_currentJob;
     m_currentJob = id;
+    if( oldJob != -1 ) m_provider->Cancel( oldJob );
 
     SetBusy();
 
@@ -218,6 +225,8 @@ void Viewport::LoadImage( int fd, const char* origin, int dndFd )
 {
     ZoneScoped;
     std::lock_guard lock( m_lock );
+    StopAnimationTimer();
+    m_currentJob = -1;
     m_provider->CancelAll();
     m_currentJob = m_provider->LoadImage( fd, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, origin, { .dndFd = dndFd }, m_view->ChunkSinkFactory() );
     ZoneTextF( "id %ld", m_currentJob );
@@ -299,6 +308,34 @@ void Viewport::Update( float delta )
             m_window->SetTitle( std::format( "{} - {}×{} - {:.2f}% <{}> — IV", origin, extent.width, extent.height, m_viewScale * 100, hdr ? "h" : "s"  ).c_str() );
         }
     }
+}
+
+void Viewport::StartAnimationTimer( uint32_t delayMs )
+{
+    m_animTimer.reset();
+    const uint64_t token = ++m_animToken;
+    m_animTimer = m_display.AddTimer( delayMs, [this, token] { AnimationTimerFired( token ); } );
+}
+
+void Viewport::StopAnimationTimer()
+{
+    ++m_animToken;
+    m_animTimer.reset();
+}
+
+void Viewport::AnimationTimerFired( uint64_t token )
+{
+    std::scoped_lock lock( *m_view, m_lock );
+    if( token != m_animToken || !m_animTimer ) return;
+
+    if( !m_view->AdvanceAnimation() )
+    {
+        StopAnimationTimer();
+        return;
+    }
+
+    m_animTimer->Reset( m_view->AnimationDelayMs() );
+    WantRender();
 }
 
 void Viewport::WantRender()
@@ -1023,6 +1060,7 @@ void Viewport::CutSelection()
 
     std::lock_guard lock( m_lock );
     if( m_isBusy ) return;
+    StopAnimationTimer();
     m_currentJob = cutSdr ? m_provider->UpdateBitmap( std::move( cutSdr ), cutGeneration, Method( CutHandler ), this ) : m_provider->UpdateBitmap( std::move( cutHdr ), cutGeneration, Method( CutHandler ), this );
     SetBusy();
     WantRender();
@@ -1061,9 +1099,18 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
 
     if( data.flags.dndFd != 0 ) m_window->FinishDnd( data.flags.dndFd - 1 );
 
+    uint32_t animationDelayMs = 0;
+    bool animationStarted = false;
+
     if( result == ImageProvider::Result::Success )
     {
+        {
+            std::lock_guard lock( m_lock );
+            StopAnimationTimer();
+        }
+
         uint32_t width, height;
+
         if( data.chunked )
         {
             m_view->SetChunked( data.chunked, data.chunkedFences, data.chunkedWidth, data.chunkedHeight );
@@ -1073,11 +1120,21 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
         }
         else if( data.anim )
         {
-            // Animation playback is not wired into ImageView yet; show the first frame.
             const auto& frame = data.anim->GetFrame( 0 );
-            m_view->SetBitmap( frame.bmp, *m_td, true );
             width = frame.bmp->Width();
             height = frame.bmp->Height();
+
+            if( m_view->SetAnimation( data.anim, *m_td ) )
+            {
+                std::lock_guard viewLock( *m_view );
+                animationDelayMs = m_view->AnimationDelayMs();
+                animationStarted = true;
+            }
+            else
+            {
+                m_view->SetBitmap( frame.bmp, *m_td, true );
+                animationStarted = false;
+            }
             m_window->EnableHdr( false );
         }
         else if( data.bitmap )
@@ -1111,11 +1168,17 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
     }
     else
     {
+        {
+            std::lock_guard viewLock( *m_view );
+            animationDelayMs = m_view->AnimationDelayMs();
+            animationStarted = animationDelayMs != 0;
+        }
         m_lock.lock();
     }
 
     if( m_currentJob == id )
     {
+        if( animationStarted ) StartAnimationTimer( animationDelayMs );
         m_currentJob = -1;
         m_isBusy = false;
         m_window->SetCursor( WaylandCursor::Default );

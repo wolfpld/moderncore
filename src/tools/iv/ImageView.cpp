@@ -487,6 +487,24 @@ std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim>
     return m_anim->frames[0].texture;
 }
 
+bool ImageView::AdvanceAnimation()
+{
+    if( !m_anim || m_anim->frames.size() <= 1 ) return false;
+
+    const uint32_t count = uint32_t( m_anim->frames.size() );
+    m_anim->current = ( m_anim->current + 1 ) % count;
+    m_imageInfo.imageView = *m_anim->frames[m_anim->current].texture;
+    return true;
+}
+
+uint32_t ImageView::AnimationDelayMs() const
+{
+    if( !m_anim || m_anim->frames.empty() ) return 0;
+
+    const uint32_t delayUs = m_anim->frames[m_anim->current].delayUs;
+    return std::max<uint32_t>( 1, uint32_t( ( uint64_t( delayUs ) + 999 ) / 1000 ) );
+}
+
 std::shared_ptr<ImageModel> ImageView::SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height )
 {
     m_selection.AbortDrag();

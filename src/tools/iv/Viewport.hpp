@@ -21,6 +21,7 @@ class ImageModel;
 class VlkDevice;
 class VlkInstance;
 class WaylandDisplay;
+class WaylandTimer;
 enum class WaylandKeyState;
 struct WaylandScroll;
 class WaylandWindow;
@@ -39,6 +40,10 @@ public:
 private:
     void SetBusy();
     void Update( float delta );
+
+    void StartAnimationTimer( uint32_t delayMs );
+    void StopAnimationTimer();
+    void AnimationTimerFired( uint64_t token );
 
     void WantRender();
 
@@ -97,6 +102,8 @@ private:
 
     std::shared_ptr<ImageProvider> m_provider;
     std::shared_ptr<ImageView> m_view;
+    std::unique_ptr<WaylandTimer> m_animTimer;
+    uint64_t m_animToken = 0;
 
     std::shared_ptr<ImageModel> m_clipboard;
     std::string m_clipboardOrigin;

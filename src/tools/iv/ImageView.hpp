@@ -55,6 +55,8 @@ public:
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );      // call with no lock
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );   // call with no lock
     std::shared_ptr<ImageModel> SetAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td );                      // call with no lock
+    bool AdvanceAnimation();                                                                                            // call with lock
+    [[nodiscard]] uint32_t AnimationDelayMs() const;                                                                    // call with lock
     void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap );               // call with no lock
     std::shared_ptr<ImageModel> SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height );
 
@@ -83,6 +85,7 @@ public:
 
     void lock() { m_lock.lock(); }
     void unlock() { m_lock.unlock(); }
+    [[nodiscard]] bool try_lock() { return m_lock.try_lock(); }
 
 private:
     void CreatePipeline( VkFormat format );

@@ -280,6 +280,7 @@ set(MCOREIMAGE_SRC
     src/image/TiffLoader.cpp
     src/image/TonemappingSink.cpp
     src/image/WebpLoader.cpp
+    src/image/WinCursorLoader.cpp
     src/image/XCursorLoader.cpp
     src/image/vector/PdfImage.cpp
     src/image/vector/SvgImage.cpp

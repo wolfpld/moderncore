@@ -44,7 +44,10 @@ public:
 private:
     [[nodiscard]] bool Open();
 
+    void ResetDecode();
+    [[nodiscard]] bool ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGainMap );
     [[nodiscard]] bool SetupDecode( bool hdr, Colorspace colorspace );
+    [[nodiscard]] std::unique_ptr<BitmapHdr> ConvertCurrentImageToHdr( Colorspace colorspace );
 
     void LoadYCbCr( float* ptr, size_t sz, size_t offset );
     void LoadRGB( float* ptr, size_t sz, size_t offset );

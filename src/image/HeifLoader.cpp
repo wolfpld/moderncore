@@ -281,7 +281,11 @@ std::unique_ptr<BitmapHdr> HeifLoader::LoadHdr( Colorspace colorspace )
 {
     if( !m_opened && !Open() ) return nullptr;
     if( !SetupDecode( true, colorspace ) ) return nullptr;
+    return ConvertCurrentImageToHdr( colorspace );
+}
 
+std::unique_ptr<BitmapHdr> HeifLoader::ConvertCurrentImageToHdr( Colorspace colorspace )
+{
     auto bmp = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
     size_t offset = 0;
     size_t sz = m_width * m_height;
@@ -417,7 +421,7 @@ bool HeifLoader::Open()
     return true;
 }
 
-bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
+void HeifLoader::ResetDecode()
 {
     m_identityTransform = false;
     m_fast.reset();
@@ -443,6 +447,12 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
     }
     delete[] m_gainMap;
     m_gainMap = nullptr;
+    m_planeRGB = m_planeY = m_planeCb = m_planeCr = m_planeA = nullptr;
+}
+
+bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
+{
+    ResetDecode();
 
     m_rgb = m_nclx && m_nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR;
     const auto rgbChroma = heif_image_handle_has_alpha_channel( m_handle ) ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RRGGBB_LE;
@@ -454,20 +464,14 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
     if( err.code != heif_error_Ok ) return false;
 
     heif_color_profile_nclx* imgNclx = nullptr;
+    bool imageIsRgb = false;
     if( heif_image_get_nclx_color_profile( m_image, &imgNclx ).code == heif_error_Ok && imgNclx )
     {
-        if( m_nclx ) heif_nclx_color_profile_free( m_nclx );
-        m_nclx = imgNclx;
-    }
-    else if( !m_nclx )
-    {
-        mclog( LogLevel::Info, "HEIF: No nclx color profile found" );
+        imageIsRgb = imgNclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR;
+        heif_nclx_color_profile_free( imgNclx );
     }
 
-    m_colorspace = colorspace;
-    m_linearizeFirst = false;
-
-    if( !m_rgb && m_nclx && m_nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR )
+    if( !m_rgb && imageIsRgb )
     {
         m_rgb = true;
         heif_image_release( m_image );
@@ -478,6 +482,26 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
         heif_decoding_options_free( opts );
         if( err.code != heif_error_Ok ) return false;
     }
+
+    return ConfigureDecode( hdr, colorspace, true );
+}
+
+bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGainMap )
+{
+    heif_color_profile_nclx* imgNclx = nullptr;
+    if( heif_image_get_nclx_color_profile( m_image, &imgNclx ).code == heif_error_Ok && imgNclx )
+    {
+        if( m_nclx ) heif_nclx_color_profile_free( m_nclx );
+        m_nclx = imgNclx;
+    }
+    else if( !m_nclx )
+    {
+        mclog( LogLevel::Info, "HEIF: No nclx color profile found" );
+    }
+
+    m_rgb = m_nclx && m_nclx->matrix_coefficients == heif_matrix_coefficients_RGB_GBR;
+    m_colorspace = colorspace;
+    m_linearizeFirst = false;
 
     const auto imgIccSize = heif_image_get_raw_color_profile_size( m_image );
     if( imgIccSize > 0 )
@@ -501,7 +525,8 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
         }
     }
 
-    if( hdr && !m_nclx && !m_handleGainMap )
+    const bool hasGainMap = allowGainMap && m_handleGainMap;
+    if( hdr && !m_nclx && !hasGainMap )
     {
         mclog( LogLevel::Error, "HEIF: HDR requested without nclx color profile or gain map" );
         return false;
@@ -713,7 +738,7 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
             // colour management of PQ/HLG data has to happen in linear light, so run the EOTF before the
             // primaries matrix. Gain map math runs on the transformed base and ICC profiles carry their
             // own tone response, both keep the historical order
-            m_linearizeFirst = !m_handleGainMap &&
+            m_linearizeFirst = !hasGainMap &&
                 ( m_nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_PQ ||
                   m_nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_HLG );
 
@@ -762,10 +787,10 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
         return false;
     }
 
-    if( hdr && m_handleGainMap )
+    if( hdr && hasGainMap )
     {
         heif_image* gainMap;
-        err = heif_decode_image( m_handleGainMap, &gainMap, heif_colorspace_monochrome, heif_chroma_monochrome, nullptr );
+        const auto err = heif_decode_image( m_handleGainMap, &gainMap, heif_colorspace_monochrome, heif_chroma_monochrome, nullptr );
         if( err.code != heif_error_Ok ) return false;
 
         int stride;

@@ -9,6 +9,7 @@
 #include "TextureFormats.hpp"
 #include "Selection.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapAnim.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/EmbedData.hpp"
 #include "util/Logs.hpp"
@@ -214,6 +215,18 @@ ImageView::ImageView( GarbageChute& garbage, std::shared_ptr<VlkDevice> device, 
 
 ImageView::~ImageView()
 {
+    if( m_anim )
+    {
+        std::vector<std::shared_ptr<VlkBase>> frames;
+        frames.reserve( m_anim->frames.size() );
+        for( auto& frame : m_anim->frames )
+        {
+            if( frame.texture ) frames.push_back( std::move( frame.texture ) );
+        }
+        m_anim.reset();
+        if( !frames.empty() ) m_garbage.Recycle( std::move( frames ) );
+    }
+
     m_garbage.Recycle( {
         std::move( m_pipelineMin ),
         std::move( m_pipelineExact ),
@@ -237,7 +250,7 @@ ImageView::~ImageView()
 
 void ImageView::Render( VlkCommandBuffer& cmdbuf, const VkExtent2D& extent )
 {
-    CheckPanic( m_texture || m_tiled, "No texture" );
+    CheckPanic( m_texture || m_tiled || m_anim, "No texture" );
 
     if( m_tiled )
     {
@@ -421,6 +434,59 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHd
     return texture;
 }
 
+std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td )
+{
+    if( !anim || anim->FrameCount() < 2 ) return {};
+
+    const auto& first = anim->GetFrame( 0 );
+    if( !first.bmp ) return {};
+    const uint32_t width = first.bmp->Width();
+    const uint32_t height = first.bmp->Height();
+    if( width == 0 || height == 0 ) return {};
+
+    const uint32_t maxDim = m_device->GetPhysicalDevice()->Properties().limits.maxImageDimension2D;
+    if( m_forceTiled || std::max( width, height ) > maxDim )
+    {
+        mclog( LogLevel::Warning, "Animation too large for texture path: %ux%u", width, height );
+        return {};
+    }
+
+    const uint64_t frameBytes = uint64_t( width ) * height * 4 * 4 / 3;
+    if( uint64_t( anim->FrameCount() ) * frameBytes > TileBudget() )
+    {
+        mclog( LogLevel::Warning, "Animation exceeds texture budget: %zu frames at %ux%u", anim->FrameCount(), width, height );
+        return {};
+    }
+
+    auto animation = std::make_shared<AnimationState>();
+    animation->frames.reserve( anim->FrameCount() );
+
+    std::vector<std::shared_ptr<VlkFence>> fences;
+    for( size_t i = 0; i < anim->FrameCount(); i++ )
+    {
+        const auto& frame = anim->GetFrame( i );
+        if( !frame.bmp || frame.bmp->Width() != width || frame.bmp->Height() != height )
+        {
+            mclog( LogLevel::Error, "Animation frame %zu has mismatched or invalid size", i );
+            return {};
+        }
+
+        auto texture = std::make_shared<Texture>( *m_device, *frame.bmp, SdrFormat, true, fences, &td, m_mipGen.get() );
+        animation->frames.push_back( { std::move( texture ), frame.delay_us } );
+    }
+    for( auto& fence : fences ) fence->Wait();
+
+    m_selection.AbortDrag();
+    std::lock_guard lock( m_lock );
+    Cleanup();
+
+    m_anim = std::move( animation );
+    m_bitmapExtent = { width, height };
+    m_imageInfo.imageView = *m_anim->frames[0].texture;
+    FitToExtent( m_extent );
+    return m_anim->frames[0].texture;
+}
+
 std::shared_ptr<ImageModel> ImageView::SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height )
 {
     m_selection.AbortDrag();
@@ -467,6 +533,7 @@ void ImageView::SetTexture( std::shared_ptr<Texture> texture, uint32_t width, ui
 std::shared_ptr<ImageModel> ImageView::GetImage()
 {
     std::lock_guard lock( m_lock );
+    if( m_anim ) return m_anim->frames[m_anim->current].texture;
     if( m_tiled ) return m_tiled;
     return m_texture;
 }
@@ -474,6 +541,7 @@ std::shared_ptr<ImageModel> ImageView::GetImage()
 std::pair<std::shared_ptr<ImageModel>, uint64_t> ImageView::SnapshotModel()
 {
     std::lock_guard lock( m_lock );
+    if( m_anim ) return { m_anim->frames[m_anim->current].texture, m_generation };
     return { m_tiled ? std::shared_ptr<ImageModel>( m_tiled ) : m_texture, m_generation };
 }
 
@@ -709,6 +777,14 @@ void ImageView::Cleanup()
     std::vector<std::shared_ptr<VlkBase>> dead;
     if( m_texture ) dead.push_back( std::move( m_texture ) );
     if( m_tiled ) dead.push_back( std::move( m_tiled ) );
+    if( m_anim )
+    {
+        for( auto& frame : m_anim->frames )
+        {
+            if( frame.texture ) dead.push_back( std::move( frame.texture ) );
+        }
+        m_anim.reset();
+    }
     if( m_vertexBuffer ) dead.push_back( std::move( m_vertexBuffer ) );
     if( !dead.empty() ) m_garbage.Recycle( std::move( dead ) );
 }

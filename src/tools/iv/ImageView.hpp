@@ -6,11 +6,13 @@
 #include <memory>
 #include <mutex>
 #include <utility>
+#include <vector>
 #include <vulkan/vulkan.h>
 
 #include "util/Vector2.hpp"
 
 class Bitmap;
+class BitmapAnim;
 class BitmapHdr;
 class GarbageChute;
 class ImageModel;
@@ -52,6 +54,7 @@ public:
 
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );      // call with no lock
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );   // call with no lock
+    std::shared_ptr<ImageModel> SetAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td );                      // call with no lock
     void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap );               // call with no lock
     std::shared_ptr<ImageModel> SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height );
 
@@ -73,7 +76,7 @@ public:
     void Pan( const Vector2<float>& delta );
     void Zoom( const Vector2<float>& focus, float factor );
 
-    [[nodiscard]] bool HasBitmap() const { return m_texture != nullptr || m_tiled != nullptr; };
+    [[nodiscard]] bool HasBitmap() const { return m_texture != nullptr || m_tiled != nullptr || m_anim != nullptr; };
     [[nodiscard]] const VkExtent2D& GetBitmapExtent() const { return m_bitmapExtent; }
     [[nodiscard]] float GetImgScale() const { return m_imgScale; }
     [[nodiscard]] const Vector2<float>& GetImgOrigin() const { return m_imgOrigin; }
@@ -93,6 +96,18 @@ private:
 
     [[nodiscard]] uint64_t TileBudget() const;
 
+    struct AnimationFrame
+    {
+        std::shared_ptr<Texture> texture;
+        uint32_t delayUs;
+    };
+
+    struct AnimationState
+    {
+        std::vector<AnimationFrame> frames;
+        uint32_t current = 0;
+    };
+
     GarbageChute& m_garbage;
     std::shared_ptr<VlkDevice> m_device;
     std::unique_ptr<MipGen> m_mipGen;
@@ -111,6 +126,7 @@ private:
     std::shared_ptr<VlkBuffer> m_indexBuffer;
     std::shared_ptr<Texture> m_texture;
     std::shared_ptr<TiledImage> m_tiled;
+    std::shared_ptr<AnimationState> m_anim;
     std::shared_ptr<VlkSampler> m_samplerLinear;
     std::shared_ptr<VlkSampler> m_samplerNearest;
 

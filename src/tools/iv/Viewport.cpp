@@ -951,6 +951,33 @@ static std::shared_ptr<BitmapAnim> CropAnimation( const std::shared_ptr<BitmapAn
     return cropped;
 }
 
+static std::shared_ptr<BitmapAnim> CutAnimation( const std::shared_ptr<BitmapAnim>& anim, const VkRect2D& clip )
+{
+    if( !anim || anim->FrameCount() == 0 ) return {};
+
+    const auto& first = anim->GetFrame( 0 );
+    if( !first.bmp ) return {};
+    const uint32_t width = first.bmp->Width();
+    const uint32_t height = first.bmp->Height();
+
+    if( clip.offset.x < 0 || clip.offset.y < 0 || clip.extent.width == 0 || clip.extent.height == 0 ) return {};
+    if( uint64_t( clip.offset.x ) + clip.extent.width > width ||
+        uint64_t( clip.offset.y ) + clip.extent.height > height ) return {};
+
+    auto cut = std::make_shared<BitmapAnim>( uint32_t( anim->FrameCount() ) );
+    for( size_t i = 0; i < anim->FrameCount(); i++ )
+    {
+        const auto& frame = anim->GetFrame( i );
+        if( !frame.bmp || frame.bmp->Width() != width || frame.bmp->Height() != height ) return {};
+
+        auto bmp = std::make_shared<Bitmap>( width, height );
+        memcpy( bmp->Data(), frame.bmp->Data(), size_t( width ) * height * 4 );
+        bmp->FillBlack( clip.offset.x, clip.offset.y, clip.extent.width, clip.extent.height );
+        cut->AddFrame( std::move( bmp ), frame.delay_us );
+    }
+    return cut;
+}
+
 bool Viewport::SendClipboard( const char* mimeType, int32_t fd )
 {
     if( !m_clipboard && !m_clipboardAnim ) return false;
@@ -1143,20 +1170,44 @@ void Viewport::CutSelection()
     }
     auto [image, cutGeneration] = m_view->SnapshotModel();
     if( !image ) return;
-    if( !CopyToClipboard( std::move( image ) ) ) return;
 
-    const auto sel = m_clipboardClip;
+    VkRect2D sel;
+    std::shared_ptr<BitmapAnim> animation;
+    if( m_view->IsAnimated() ) animation = m_view->SnapshotAnimation();
+    if( animation )
+    {
+        if( !CopyToClipboard( animation ) ) return;
+        m_view->lock();
+        sel = m_selection->GetSelection();
+        m_view->unlock();
+
+        auto cutAnimation = CutAnimation( animation, sel );
+        if( !cutAnimation ) return;
+
+        std::lock_guard lock( m_lock );
+        if( m_isBusy ) return;
+        StopAnimationTimer();
+        m_currentJob = m_provider->UpdateAnimation( std::move( cutAnimation ), cutGeneration, Method( CutHandler ), this );
+        SetBusy();
+        WantRender();
+        return;
+    }
+    else
+    {
+        if( !CopyToClipboard( image ) ) return;
+        sel = m_clipboardClip;
+    }
 
     std::shared_ptr<Bitmap> cutSdr;
     std::shared_ptr<BitmapHdr> cutHdr;
-    if( m_clipboard->Format() == SdrFormat )
+    if( image->Format() == SdrFormat )
     {
-        cutSdr = m_clipboard->ReadbackSdr( *m_device );
+        cutSdr = image->ReadbackSdr( *m_device );
         cutSdr->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
     }
     else
     {
-        cutHdr = m_clipboard->ReadbackHdr( *m_device );
+        cutHdr = image->ReadbackHdr( *m_device );
         cutHdr->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
     }
 
@@ -1171,21 +1222,45 @@ void Viewport::CutSelection()
 void Viewport::CutHandler( int64_t id, ImageProvider::Result result, const ImageProvider::ReturnData& data )
 {
     ZoneScoped;
+    uint32_t animationDelayMs = 0;
+    bool animationStarted = false;
+    bool applied = false;
+
     if( result == ImageProvider::Result::Success )
     {
-        if( data.bitmap )
+        if( data.anim )
+        {
+            if( m_view->ReplaceAnimation( data.anim, *m_td, data.generation ) )
+            {
+                std::lock_guard viewLock( *m_view );
+                animationDelayMs = m_view->AnimationDelayMs();
+                animationStarted = true;
+                applied = true;
+            }
+        }
+        else if( data.bitmap )
         {
             m_view->SetBitmap( data.bitmap, *m_td, false, data.generation );
+            applied = true;
         }
         else if( data.bitmapHdr )
         {
             m_view->SetBitmap( data.bitmapHdr, *m_td, false, data.generation );
+            applied = true;
         }
+    }
+
+    if( !applied )
+    {
+        std::lock_guard viewLock( *m_view );
+        animationDelayMs = m_view->AnimationDelayMs();
+        animationStarted = animationDelayMs != 0;
     }
 
     m_lock.lock();
     if( m_currentJob == id )
     {
+        if( animationStarted ) StartAnimationTimer( animationDelayMs );
         m_currentJob = -1;
         m_isBusy = false;
         m_window->SetCursor( WaylandCursor::Default );

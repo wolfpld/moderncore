@@ -62,6 +62,7 @@ public:
 
     int64_t UpdateBitmap( std::shared_ptr<Bitmap> bitmap, uint64_t generation, Callback callback, void* userData );
     int64_t UpdateBitmap( std::shared_ptr<BitmapHdr> bitmap, uint64_t generation, Callback callback, void* userData );
+    int64_t UpdateAnimation( std::shared_ptr<BitmapAnim> anim, uint64_t generation, Callback callback, void* userData );
 
     void Cancel( int64_t id );
     void CancelAll();

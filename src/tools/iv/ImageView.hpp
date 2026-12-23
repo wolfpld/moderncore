@@ -55,6 +55,7 @@ public:
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<Bitmap>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );      // call with no lock
     std::shared_ptr<ImageModel> SetBitmap( const std::shared_ptr<BitmapHdr>& bitmap, TaskDispatch& td, bool newBitmap, uint64_t expectedGeneration = anyGeneration );   // call with no lock
     std::shared_ptr<ImageModel> SetAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td );                      // call with no lock
+    std::shared_ptr<ImageModel> ReplaceAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td, uint64_t expectedGeneration = anyGeneration ); // call with no lock
     bool AdvanceAnimation();                                                                                            // call with lock
     [[nodiscard]] uint32_t AnimationDelayMs() const;                                                                    // call with lock
     void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap );               // call with no lock
@@ -112,6 +113,8 @@ private:
         std::vector<AnimationFrame> frames;
         uint32_t current = 0;
     };
+
+    std::shared_ptr<AnimationState> BuildAnimation( const BitmapAnim& anim, TaskDispatch& td, uint32_t width, uint32_t height );
 
     GarbageChute& m_garbage;
     std::shared_ptr<VlkDevice> m_device;

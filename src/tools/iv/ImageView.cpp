@@ -434,6 +434,28 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHd
     return texture;
 }
 
+std::shared_ptr<ImageView::AnimationState> ImageView::BuildAnimation( const BitmapAnim& anim, TaskDispatch& td, uint32_t width, uint32_t height )
+{
+    auto animation = std::make_shared<AnimationState>();
+    animation->frames.reserve( anim.FrameCount() );
+
+    std::vector<std::shared_ptr<VlkFence>> fences;
+    for( size_t i = 0; i < anim.FrameCount(); i++ )
+    {
+        const auto& frame = anim.GetFrame( i );
+        if( !frame.bmp || frame.bmp->Width() != width || frame.bmp->Height() != height )
+        {
+            mclog( LogLevel::Error, "Animation frame %zu has mismatched or invalid size", i );
+            return {};
+        }
+
+        auto texture = std::make_shared<Texture>( *m_device, *frame.bmp, SdrFormat, true, fences, &td, m_mipGen.get() );
+        animation->frames.push_back( { std::move( texture ), frame.delay_us } );
+    }
+    for( auto& fence : fences ) fence->Wait();
+    return animation;
+}
+
 std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td )
 {
     if( !anim || anim->FrameCount() < 2 ) return {};
@@ -458,23 +480,8 @@ std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim>
         return {};
     }
 
-    auto animation = std::make_shared<AnimationState>();
-    animation->frames.reserve( anim->FrameCount() );
-
-    std::vector<std::shared_ptr<VlkFence>> fences;
-    for( size_t i = 0; i < anim->FrameCount(); i++ )
-    {
-        const auto& frame = anim->GetFrame( i );
-        if( !frame.bmp || frame.bmp->Width() != width || frame.bmp->Height() != height )
-        {
-            mclog( LogLevel::Error, "Animation frame %zu has mismatched or invalid size", i );
-            return {};
-        }
-
-        auto texture = std::make_shared<Texture>( *m_device, *frame.bmp, SdrFormat, true, fences, &td, m_mipGen.get() );
-        animation->frames.push_back( { std::move( texture ), frame.delay_us } );
-    }
-    for( auto& fence : fences ) fence->Wait();
+    auto animation = BuildAnimation( *anim, td, width, height );
+    if( !animation ) return {};
 
     m_selection.AbortDrag();
     std::lock_guard lock( m_lock );
@@ -485,6 +492,56 @@ std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim>
     m_imageInfo.imageView = *m_anim->frames[0].texture;
     FitToExtent( m_extent );
     return m_anim->frames[0].texture;
+}
+
+std::shared_ptr<ImageModel> ImageView::ReplaceAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td, uint64_t expectedGeneration )
+{
+    if( expectedGeneration != anyGeneration && expectedGeneration != ModelGeneration() )
+    {
+        mclog( LogLevel::Debug, "Stale animation update dropped (model changed since selection)" );
+        return {};
+    }
+    if( !anim || anim->FrameCount() < 2 ) return {};
+
+    const auto& first = anim->GetFrame( 0 );
+    if( !first.bmp ) return {};
+
+    uint32_t width, height;
+    {
+        std::lock_guard lock( m_lock );
+        if( expectedGeneration != anyGeneration && expectedGeneration != m_generation )
+        {
+            mclog( LogLevel::Debug, "Stale animation update dropped (model changed since selection)" );
+            return {};
+        }
+        width = m_bitmapExtent.width;
+        height = m_bitmapExtent.height;
+    }
+
+    if( first.bmp->Width() != width || first.bmp->Height() != height ) return {};
+    if( m_forceTiled ) return {};
+
+    const uint64_t frameBytes = uint64_t( width ) * height * 4 * 4 / 3;
+    if( uint64_t( anim->FrameCount() ) * frameBytes > TileBudget() )
+    {
+        mclog( LogLevel::Warning, "Animation exceeds texture budget: %zu frames at %ux%u", anim->FrameCount(), width, height );
+        return {};
+    }
+
+    auto animation = BuildAnimation( *anim, td, width, height );
+    if( !animation ) return {};
+
+    std::lock_guard lock( m_lock );
+    if( expectedGeneration != anyGeneration && expectedGeneration != m_generation ) return {};
+    if( m_bitmapExtent.width != width || m_bitmapExtent.height != height ) return {};
+
+    const uint32_t current = m_anim ? m_anim->current : 0;
+    Cleanup();
+    m_anim = std::move( animation );
+    m_anim->current = current % m_anim->frames.size();
+    m_imageInfo.imageView = *m_anim->frames[m_anim->current].texture;
+    UpdateVertexBuffer();
+    return m_anim->frames[m_anim->current].texture;
 }
 
 bool ImageView::AdvanceAnimation()

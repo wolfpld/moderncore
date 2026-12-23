@@ -25,6 +25,7 @@ struct ImageProvider::Job
     Flags flags;
     std::shared_ptr<Bitmap> prepared;
     std::shared_ptr<BitmapHdr> preparedHdr;
+    std::shared_ptr<BitmapAnim> preparedAnim;
     uint64_t generation = 0;
     ChunkSinkFactory chunkSink;
 };
@@ -126,6 +127,26 @@ int64_t ImageProvider::UpdateBitmap( std::shared_ptr<BitmapHdr> bitmap, uint64_t
     return id;
 }
 
+int64_t ImageProvider::UpdateAnimation( std::shared_ptr<BitmapAnim> anim, uint64_t generation, Callback callback, void* userData )
+{
+    ZoneScoped;
+    const auto id = m_nextId++;
+    std::lock_guard lock( m_lock );
+    m_jobs.emplace_back( Job {
+        .id = id,
+        .path = {},
+        .fd = -1,
+        .hdr = false,
+        .callback = callback,
+        .userData = userData,
+        .flags = {},
+        .preparedAnim = std::move( anim ),
+        .generation = generation
+    } );
+    m_cv.notify_one();
+    return id;
+}
+
 void ImageProvider::Cancel( int64_t id )
 {
     ZoneScoped;
@@ -178,7 +199,7 @@ void ImageProvider::Worker()
         m_currentJob = job.id;
         lock.unlock();
 
-        if( job.prepared || job.preparedHdr )
+        if( job.prepared || job.preparedHdr || job.preparedAnim )
         {
             lock.lock();
             const bool cancelled = m_currentJob == -1;
@@ -192,6 +213,7 @@ void ImageProvider::Worker()
                 job.callback( job.userData, job.id, Result::Success, {
                     .bitmap = std::move( job.prepared ),
                     .bitmapHdr = std::move( job.preparedHdr ),
+                    .anim = std::move( job.preparedAnim ),
                     .flags = job.flags,
                     .mtime = {},
                     .generation = job.generation

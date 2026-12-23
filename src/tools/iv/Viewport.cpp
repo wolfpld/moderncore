@@ -486,6 +486,13 @@ void Viewport::Drag( const unordered_flat_set<std::string>& mimeTypes )
         }
     }
 
+    it = mimeTypes.find( "image/apng" );
+    if( it != mimeTypes.end() )
+    {
+        m_window->AcceptDndMime( "image/apng" );
+        return;
+    }
+
     it = mimeTypes.find( "image/png" );
     if( it != mimeTypes.end() )
     {
@@ -517,7 +524,7 @@ void Viewport::Drop( int fd, const char* mime )
             }
         }
     }
-    else if( strcmp( mime, "image/png" ) == 0 )
+    else if( strcmp( mime, "image/png" ) == 0 || strcmp( mime, "image/apng" ) == 0 )
     {
         m_fileList.clear();
         LoadImage( fd, m_loadOrigin.c_str(), fd + 1 );

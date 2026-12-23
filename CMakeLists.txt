@@ -108,6 +108,8 @@ pkg_check_modules(TIFF REQUIRED libtiff-4)
 pkg_check_modules(WEBP REQUIRED libwebpdemux)
 pkg_check_modules(ZLIB REQUIRED zlib)
 
+find_package(GIF 5 REQUIRED)
+
 find_package(Backtrace)
 
 if(BUILD_MCORE)
@@ -269,6 +271,7 @@ set(MCOREIMAGE_SRC
     src/image/DdsLoader.cpp
     src/image/DicomLoader.cpp
     src/image/ExrLoader.cpp
+    src/image/GifLoader.cpp
     src/image/HeifLoader.cpp
     src/image/ImageLoader.cpp
     src/image/JpgLoader.cpp
@@ -304,6 +307,7 @@ target_link_libraries(mcoreimage PRIVATE
     ${RSVG_LINK_LIBRARIES}
     ${TIFF_LINK_LIBRARIES}
     ${WEBP_LINK_LIBRARIES}
+    ${GIF_LIBRARIES}
     ${ZLIB_LINK_LIBRARIES}
 )
 target_include_directories(mcoreimage PRIVATE
@@ -319,6 +323,7 @@ target_include_directories(mcoreimage PRIVATE
     ${RSVG_INCLUDE_DIRS}
     ${TIFF_INCLUDE_DIRS}
     ${WEBP_INCLUDE_DIRS}
+    ${GIF_INCLUDE_DIRS}
     ${stb_SOURCE_DIR}
 )
 

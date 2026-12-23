@@ -29,7 +29,7 @@ The following types of image files can be viewed with ModernCore:
 - TGA,
 - BMP,
 - PSD (Photoshop),
-- GIF (animations not supported),
+- GIF (with animations),
 - RGBE (Radiance HDR),
 - PIC (Softimage),
 - PPM and PGM (only binary),

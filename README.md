@@ -21,7 +21,7 @@ The following types of image files can be viewed with ModernCore:
 - HEIC,
 - AVIF,
 - JPEG,
-- JPEG XL,
+- JPEG XL (with animations),
 - PCX,
 - PNG (with APNG animations),
 - ETC (Ericsson Texture Compression), in PVR container,

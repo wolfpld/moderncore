@@ -9,6 +9,7 @@
 
 #include "JxlLoader.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapAnim.hpp"
 #include "util/BitmapHdr.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
@@ -41,6 +42,37 @@ constexpr JxlColorEncoding bt2020 = {
     .transfer_function = JXL_TRANSFER_FUNCTION_LINEAR,
     .rendering_intent = JXL_RENDERING_INTENT_PERCEPTUAL
 };
+
+void ScaleFloatToHalf( const float* src, half_float::half* dst, size_t pixels, float scale )
+{
+    for( size_t i = pixels; i > 0; i--, src += 4, dst += 4 )
+    {
+        dst[0] = half_float::half( src[0] * scale );
+        dst[1] = half_float::half( src[1] * scale );
+        dst[2] = half_float::half( src[2] * scale );
+        dst[3] = half_float::half( src[3] );
+    }
+}
+
+void ScaleFloatToHalf( const float* src, half_float::half* dst, size_t pixels, float scale, TaskDispatch* td )
+{
+    if( td )
+    {
+        while( pixels > 0 )
+        {
+            const auto chunk = std::min( pixels, size_t( 16 * 1024 ) );
+            td->Queue( [src, dst, chunk, scale] { ScaleFloatToHalf( src, dst, chunk, scale ); } );
+            src += chunk * 4;
+            dst += chunk * 4;
+            pixels -= chunk;
+        }
+        td->Sync();
+    }
+    else
+    {
+        ScaleFloatToHalf( src, dst, pixels, scale );
+    }
+}
 }
 
 JxlLoader::JxlLoader( std::shared_ptr<FileWrapper> file, TaskDispatch* td )
@@ -80,6 +112,12 @@ bool JxlLoader::IsHdr()
     return m_info.bits_per_sample > 8;
 }
 
+bool JxlLoader::IsAnimated()
+{
+    if( !m_dec && !Open() ) return false;
+    return m_info.have_animation != JXL_FALSE;
+}
+
 bool JxlLoader::PreferHdr()
 {
     return true;
@@ -106,6 +144,112 @@ std::unique_ptr<Bitmap> JxlLoader::Load()
     }
 
     return bmp;
+}
+
+std::unique_ptr<BitmapAnim> JxlLoader::LoadAnim()
+{
+    if( !m_dec && !Open() ) return nullptr;
+    if( m_info.have_animation == JXL_FALSE ) return nullptr;
+
+    const uint32_t width = m_info.xsize;
+    const uint32_t height = m_info.ysize;
+    if( width == 0 || height == 0 ) return nullptr;
+
+    const bool hdr = m_info.bits_per_sample > 8;
+    const float floatScale = ( m_info.intensity_target > 255.f ) ? m_info.intensity_target / 203.f : 1.f;
+    const bool directHalf = hdr && floatScale == 1.f;
+    const size_t pixels = size_t( width ) * height;
+
+    auto anim = std::make_unique<BitmapAnim>( 0 );
+
+    uint32_t frameDurationUs = 0;
+    std::unique_ptr<Bitmap> frameBmp;
+    std::unique_ptr<BitmapHdr> frameHdr;
+    std::unique_ptr<float[]> tmp;
+    bool frameReady = false;
+
+    const auto setupFrameBuffer = [&]() -> bool {
+        frameBmp.reset();
+        frameHdr.reset();
+        tmp.reset();
+
+        if( hdr )
+        {
+            frameHdr = std::make_unique<BitmapHdr>( width, height, Colorspace::BT709 );
+            JxlPixelFormat format = { 4, directHalf ? JXL_TYPE_FLOAT16 : JXL_TYPE_FLOAT, JXL_LITTLE_ENDIAN, 0 };
+            if( directHalf )
+            {
+                if( JxlDecoderSetImageOutBuffer( m_dec, &format, frameHdr->Data(), PixelChannelCount( width, height ) * sizeof( half_float::half ) ) != JXL_DEC_SUCCESS ) return false;
+            }
+            else
+            {
+                tmp.reset( new float[PixelChannelCount( width, height )] );
+                if( JxlDecoderSetImageOutBuffer( m_dec, &format, tmp.get(), PixelChannelCount( width, height ) * sizeof( float ) ) != JXL_DEC_SUCCESS ) return false;
+            }
+        }
+        else
+        {
+            frameBmp = std::make_unique<Bitmap>( width, height );
+            JxlPixelFormat format = { 4, JXL_TYPE_UINT8, JXL_LITTLE_ENDIAN, 0 };
+            if( JxlDecoderSetImageOutBuffer( m_dec, &format, frameBmp->Data(), PixelChannelCount( width, height ) ) != JXL_DEC_SUCCESS ) return false;
+        }
+
+        frameReady = true;
+        return true;
+    };
+
+    for(;;)
+    {
+        const auto res = JxlDecoderProcessInput( m_dec );
+        if( res == JXL_DEC_ERROR || res == JXL_DEC_NEED_MORE_INPUT || res == JXL_DEC_BASIC_INFO ) return nullptr;
+        if( res == JXL_DEC_SUCCESS ) break;
+
+        if( res == JXL_DEC_COLOR_ENCODING )
+        {
+            if( JxlDecoderSetOutputColorProfile( m_dec, hdr ? &bt709 : &srgb, nullptr, 0 ) != JXL_DEC_SUCCESS ) return nullptr;
+        }
+        else if( res == JXL_DEC_FRAME )
+        {
+            JxlFrameHeader frameHeader{};
+            if( JxlDecoderGetFrameHeader( m_dec, &frameHeader ) != JXL_DEC_SUCCESS ) return nullptr;
+
+            const uint32_t tpsNumerator = m_info.animation.tps_numerator;
+            const uint32_t tpsDenominator = m_info.animation.tps_denominator;
+            uint64_t delayUs = 0;
+            if( tpsNumerator > 0 && tpsDenominator > 0 )
+            {
+                delayUs = uint64_t( frameHeader.duration ) * tpsDenominator * 1000000ull / tpsNumerator;
+            }
+            frameDurationUs = delayUs > std::numeric_limits<uint32_t>::max() ? std::numeric_limits<uint32_t>::max() : uint32_t( delayUs );
+
+            if( !setupFrameBuffer() ) return nullptr;
+        }
+        else if( res == JXL_DEC_FULL_IMAGE )
+        {
+            if( !frameReady ) return nullptr;
+
+            std::shared_ptr<Bitmap> frame;
+            if( hdr )
+            {
+                if( !directHalf )
+                {
+                    ScaleFloatToHalf( tmp.get(), frameHdr->Data(), pixels, floatScale, m_td );
+                }
+                frame = frameHdr->Tonemap( ToneMap::Operator::PbrNeutral );
+                if( !frame ) return nullptr;
+            }
+            else
+            {
+                frame = std::shared_ptr<Bitmap>( std::move( frameBmp ) );
+            }
+
+            anim->AddFrame( std::move( frame ), frameDurationUs );
+            frameReady = false;
+        }
+    }
+
+    if( anim->FrameCount() == 0 ) return nullptr;
+    return anim;
 }
 
 std::unique_ptr<BitmapHdr> JxlLoader::LoadHdr( Colorspace colorspace )
@@ -147,35 +291,7 @@ std::unique_ptr<BitmapHdr> JxlLoader::LoadHdr( Colorspace colorspace )
 
     if( !directHalf )
     {
-        const auto scaleStore = [floatScale]( const float* src, half_float::half* dst, size_t pixels )
-        {
-            for( size_t i = pixels; i > 0; i--, src += 4, dst += 4 )
-            {
-                dst[0] = half_float::half( src[0] * floatScale );
-                dst[1] = half_float::half( src[1] * floatScale );
-                dst[2] = half_float::half( src[2] * floatScale );
-                dst[3] = half_float::half( src[3] );
-            }
-        };
-        auto src = tmp.get();
-        auto dst = bmp->Data();
-        size_t sz = size_t( m_info.xsize ) * m_info.ysize;
-        if( m_td )
-        {
-            while( sz > 0 )
-            {
-                const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
-                m_td->Queue( [src, dst, chunk, scaleStore]{ scaleStore( src, dst, chunk ); } );
-                src += chunk * 4;
-                dst += chunk * 4;
-                sz -= chunk;
-            }
-            m_td->Sync();
-        }
-        else
-        {
-            scaleStore( src, dst, sz );
-        }
+        ScaleFloatToHalf( tmp.get(), bmp->Data(), size_t( m_info.xsize ) * m_info.ysize, floatScale, m_td );
     }
 
     return bmp;
@@ -191,7 +307,8 @@ bool JxlLoader::Open()
     m_runner = JxlResizableParallelRunnerCreate( nullptr );
 
     m_dec = JxlDecoderCreate( nullptr );
-    if( JxlDecoderSubscribeEvents( m_dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE ) != JXL_DEC_SUCCESS ||
+    if( JxlDecoderSubscribeEvents( m_dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FRAME | JXL_DEC_FULL_IMAGE ) != JXL_DEC_SUCCESS ||
+        JxlDecoderSetCoalescing( m_dec, JXL_TRUE ) != JXL_DEC_SUCCESS ||
         JxlDecoderSetParallelRunner( m_dec, JxlResizableParallelRunner, m_runner ) != JXL_DEC_SUCCESS ||
         JxlDecoderSetCms( m_dec, *JxlGetDefaultCms() ) != JXL_DEC_SUCCESS ||
         JxlDecoderSetUnpremultiplyAlpha( m_dec, JXL_TRUE ) != JXL_DEC_SUCCESS ||

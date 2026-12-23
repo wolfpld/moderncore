@@ -9,6 +9,7 @@
 #include "util/NoCopy.hpp"
 
 class Bitmap;
+class BitmapAnim;
 class BitmapHdr;
 class FileBuffer;
 class FileWrapper;
@@ -24,10 +25,12 @@ public:
     static bool IsValidSignature( const uint8_t* buf, size_t size );
 
     [[nodiscard]] bool IsValid() const override;
+    [[nodiscard]] bool IsAnimated() override;
     [[nodiscard]] bool IsHdr() override;
     [[nodiscard]] bool PreferHdr() override;
 
     [[nodiscard]] std::unique_ptr<Bitmap> Load() override;
+    [[nodiscard]] std::unique_ptr<BitmapAnim> LoadAnim() override;
     [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
 
 private:

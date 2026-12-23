@@ -474,33 +474,48 @@ int main( int argc, char** argv )
             if( !disableAnimation && loader->IsAnimated() )
             {
                 anim = loader->LoadAnim();
-            }
-            else if( loader->IsHdr() && loader->PreferHdr() )
-            {
-                auto hdr = loader->LoadHdr();
-                if( hdr )
+                if( anim && anim->FrameCount() <= 1 )
                 {
-                    bitmap = std::make_unique<Bitmap>( hdr->Width(), hdr->Height() );
-
-                    auto src = hdr->Data();
-                    auto dst = bitmap->Data();
-                    size_t sz = size_t( hdr->Width() ) * hdr->Height();
-                    while( sz > 0 )
+                    if( anim->FrameCount() == 1 )
                     {
-                        const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
-                        td.Queue( [src, dst, chunk, tonemap] {
-                            ToneMap::Process( tonemap, (uint32_t*)dst, src, chunk );
-                        } );
-                        src += chunk * 4;
-                        dst += chunk * 4;
-                        sz -= chunk;
+                        const auto& frame = anim->GetFrame( 0 );
+                        auto bmp = std::make_unique<Bitmap>( frame.bmp->Width(), frame.bmp->Height(), frame.bmp->Orientation() );
+                        memcpy( bmp->Data(), frame.bmp->Data(), size_t( frame.bmp->Width() ) * frame.bmp->Height() * 4 );
+                        bitmap = std::move( bmp );
                     }
-                    td.Sync();
+                    anim.reset();
                 }
             }
-            else
+
+            if( !anim && !bitmap )
             {
-                bitmap = loader->Load();
+                if( loader->IsHdr() && loader->PreferHdr() )
+                {
+                    auto hdr = loader->LoadHdr();
+                    if( hdr )
+                    {
+                        bitmap = std::make_unique<Bitmap>( hdr->Width(), hdr->Height() );
+
+                        auto src = hdr->Data();
+                        auto dst = bitmap->Data();
+                        size_t sz = size_t( hdr->Width() ) * hdr->Height();
+                        while( sz > 0 )
+                        {
+                            const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
+                            td.Queue( [src, dst, chunk, tonemap] {
+                                ToneMap::Process( tonemap, (uint32_t*)dst, src, chunk );
+                            } );
+                            src += chunk * 4;
+                            dst += chunk * 4;
+                            sz -= chunk;
+                        }
+                        td.Sync();
+                    }
+                }
+                else
+                {
+                    bitmap = loader->Load();
+                }
             }
         }
         if( anim )

@@ -232,7 +232,8 @@ void ImageProvider::Worker()
         try
         {
             loader = makeLoader();
-            if( loader && job.chunkSink && loader->SupportsChunks() )
+            bool animated = loader && loader->IsAnimated();
+            if( loader && !animated && job.chunkSink && loader->SupportsChunks() )
             {
                 auto chunkBuf = job.chunkSink();
                 if( chunkBuf )
@@ -253,13 +254,14 @@ void ImageProvider::Worker()
                     {
                         mclog( LogLevel::Debug, "Chunk mode failed, falling back to whole-frame decode" );
                         loader = makeLoader();
+                        animated = loader && loader->IsAnimated();
                     }
                 }
         }
 
         if( loader && !chunkedTex )
         {
-            if( loader->IsAnimated() )
+            if( animated )
             {
                 anim = loader->LoadAnim();
                 if( anim && anim->FrameCount() > 0 )

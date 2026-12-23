@@ -23,7 +23,7 @@ The following types of image files can be viewed with ModernCore:
 - JPEG,
 - JPEG XL,
 - PCX,
-- PNG,
+- PNG (with APNG animations),
 - ETC (Ericsson Texture Compression), in PVR container,
 - RAW, digital camera negatives, virtually all formats,
 - TGA,

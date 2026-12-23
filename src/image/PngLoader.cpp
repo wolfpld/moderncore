@@ -1,10 +1,14 @@
 #include <algorithm>
+#include <array>
+#include <limits>
 #include <lcms2.h>
 #include <math.h>
+#include <memory>
 #include <png.h>
 #include <stdexcept>
 #include <string.h>
 #include <vector>
+#include <zlib.h>
 
 #include "contrib/half.hpp"
 
@@ -14,7 +18,9 @@
 #include "TiffReader.hpp"
 #include "TonemappingSink.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapAnim.hpp"
 #include "util/BitmapHdr.hpp"
+#include "util/MemoryBuffer.hpp"
 #include "util/Colorspace.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
@@ -84,6 +90,281 @@ void WalkPngChunks( const uint8_t* buf, size_t size, F visit )
         if( memcmp( name, "IEND", 4 ) == 0 ) break;
         pos += 12 + length;
     }
+}
+
+uint16_t ReadBE16( const uint8_t* ptr )
+{
+    return uint16_t( ptr[0] ) << 8 | ptr[1];
+}
+
+uint32_t ReadBE32( const uint8_t* ptr )
+{
+    return uint32_t( ptr[0] ) << 24 | uint32_t( ptr[1] ) << 16 | uint32_t( ptr[2] ) << 8 | ptr[3];
+}
+
+void AppendBE32( std::vector<char>& buf, uint32_t value )
+{
+    buf.push_back( char( value >> 24 ) );
+    buf.push_back( char( value >> 16 ) );
+    buf.push_back( char( value >> 8 ) );
+    buf.push_back( char( value ) );
+}
+
+uint32_t PngCrcUpdate( uint32_t crc, const uint8_t* data, size_t size )
+{
+    static const std::array<uint32_t, 256> table = [] {
+        std::array<uint32_t, 256> ret;
+        for( uint32_t i = 0; i < 256; i++ )
+        {
+            uint32_t c = i;
+            for( int k = 0; k < 8; k++ )
+            {
+                c = ( c & 1 ) ? 0xEDB88320u ^ ( c >> 1 ) : c >> 1;
+            }
+            ret[i] = c;
+        }
+        return ret;
+    }();
+
+    for( size_t i = 0; i < size; i++ )
+    {
+        crc = table[( crc ^ data[i] ) & 0xFF] ^ ( crc >> 8 );
+    }
+    return crc;
+}
+
+bool AppendPngChunk( std::vector<char>& out, const char* name, const uint8_t* data, size_t size )
+{
+    if( size > std::numeric_limits<uint32_t>::max() ) return false;
+
+    AppendBE32( out, uint32_t( size ) );
+    out.insert( out.end(), name, name + 4 );
+
+    if( size > 0 ) out.insert( out.end(), (const char*)data, (const char*)data + size );
+
+    uint32_t crc = 0xFFFFFFFFu;
+    crc = PngCrcUpdate( crc, (const uint8_t*)name, 4 );
+    crc = PngCrcUpdate( crc, data, size );
+    crc ^= 0xFFFFFFFFu;
+    AppendBE32( out, crc );
+    return true;
+}
+
+struct ApngFrameData
+{
+    uint32_t width;
+    uint32_t height;
+    uint32_t xOffset;
+    uint32_t yOffset;
+    uint16_t delayNum;
+    uint16_t delayDen;
+    uint8_t disposeOp;
+    uint8_t blendOp;
+    std::vector<uint8_t> data;
+};
+
+struct ApngChunk
+{
+    char name[4];
+    std::vector<uint8_t> data;
+};
+
+struct ApngInfo
+{
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t numFrames = 0;
+    uint32_t numPlays = 0;
+    uint8_t bitDepth = 0;
+    uint8_t colorType = 0;
+    uint8_t compression = 0;
+    uint8_t filter = 0;
+    uint8_t interlace = 0;
+    std::vector<ApngChunk> chunks;
+    std::vector<ApngFrameData> frames;
+};
+
+bool IsFrameColorChunk( const uint8_t* name )
+{
+    return memcmp( name, "PLTE", 4 ) == 0 ||
+           memcmp( name, "tRNS", 4 ) == 0 ||
+           memcmp( name, "iCCP", 4 ) == 0 ||
+           memcmp( name, "sRGB", 4 ) == 0 ||
+           memcmp( name, "gAMA", 4 ) == 0 ||
+           memcmp( name, "cHRM", 4 ) == 0 ||
+           memcmp( name, "cICP", 4 ) == 0;
+}
+
+bool ParseApng( const uint8_t* buf, size_t size, ApngInfo& info )
+{
+    if( size < 8 || memcmp( buf, "\x89PNG\r\n\x1a\n", 8 ) != 0 ) return false;
+
+    size_t pos = 8;
+    bool seenHeader = false;
+    bool seenActl = false;
+    bool seenIdat = false;
+    bool firstFrameUsesIdat = false;
+    uint32_t expectedSequence = 0;
+
+    while( pos + 12 <= size )
+    {
+        const uint32_t length = ReadBE32( buf + pos );
+        if( length > size - pos - 12 ) return false;
+
+        const uint8_t* name = buf + pos + 4;
+        const uint8_t* data = buf + pos + 8;
+
+        uLong crc = crc32( 0L, Z_NULL, 0 );
+        crc = crc32( crc, name, 4 );
+        if( length > 0 ) crc = crc32( crc, data, uInt( length ) );
+        if( uint32_t( crc ) != ReadBE32( data + length ) ) return false;
+
+        pos += 12 + length;
+
+        if( memcmp( name, "IHDR", 4 ) == 0 )
+        {
+            if( seenHeader || length != 13 ) return false;
+            info.width = ReadBE32( data );
+            info.height = ReadBE32( data + 4 );
+            if( info.width == 0 || info.height == 0 ) return false;
+            info.bitDepth = data[8];
+            info.colorType = data[9];
+            info.compression = data[10];
+            info.filter = data[11];
+            info.interlace = data[12];
+            seenHeader = true;
+        }
+        else if( memcmp( name, "acTL", 4 ) == 0 )
+        {
+            if( !seenHeader || seenActl || seenIdat || length != 8 ) return false;
+            info.numFrames = ReadBE32( data );
+            info.numPlays = ReadBE32( data + 4 );
+            if( info.numFrames == 0 ) return false;
+            seenActl = true;
+        }
+        else if( memcmp( name, "fcTL", 4 ) == 0 )
+        {
+            if( !seenHeader || !seenActl || length != 26 ) return false;
+            if( ReadBE32( data ) != expectedSequence++ ) return false;
+
+            ApngFrameData frame {};
+            frame.width = ReadBE32( data + 4 );
+            frame.height = ReadBE32( data + 8 );
+            frame.xOffset = ReadBE32( data + 12 );
+            frame.yOffset = ReadBE32( data + 16 );
+            frame.delayNum = ReadBE16( data + 20 );
+            frame.delayDen = ReadBE16( data + 22 );
+            frame.disposeOp = data[24];
+            frame.blendOp = data[25];
+
+            if( frame.width == 0 || frame.height == 0 ) return false;
+            if( frame.disposeOp > 2 || frame.blendOp > 1 ) return false;
+            if( uint64_t( frame.xOffset ) + frame.width > info.width ||
+                uint64_t( frame.yOffset ) + frame.height > info.height ) return false;
+
+            info.frames.push_back( std::move( frame ) );
+            if( !seenIdat && info.frames.size() == 1 ) firstFrameUsesIdat = true;
+        }
+        else if( memcmp( name, "IDAT", 4 ) == 0 )
+        {
+            if( !seenHeader ) return false;
+            seenIdat = true;
+            if( firstFrameUsesIdat && info.frames.size() == 1 )
+            {
+                auto& frameData = info.frames[0].data;
+                frameData.insert( frameData.end(), data, data + length );
+            }
+        }
+        else if( memcmp( name, "fdAT", 4 ) == 0 )
+        {
+            if( !seenHeader || !seenActl || info.frames.empty() || length < 4 ) return false;
+            if( ReadBE32( data ) != expectedSequence++ ) return false;
+
+            auto& frameData = info.frames.back().data;
+            frameData.insert( frameData.end(), data + 4, data + length );
+        }
+        else if( memcmp( name, "IEND", 4 ) == 0 )
+        {
+            break;
+        }
+        else if( !seenIdat && seenHeader && IsFrameColorChunk( name ) )
+        {
+            ApngChunk chunk;
+            memcpy( chunk.name, name, 4 );
+            chunk.data.assign( data, data + length );
+            info.chunks.push_back( std::move( chunk ) );
+        }
+    }
+
+    if( !seenHeader || !seenActl ) return false;
+    if( info.frames.size() != info.numFrames ) return false;
+    for( const auto& frame : info.frames )
+    {
+        if( frame.data.empty() ) return false;
+    }
+    return true;
+}
+
+std::vector<char> BuildFramePng( const ApngInfo& info, const ApngFrameData& frame )
+{
+    std::vector<char> out;
+    out.reserve( 128 + frame.data.size() );
+
+    static constexpr char signature[] = "\x89PNG\r\n\x1a\n";
+    out.insert( out.end(), signature, signature + 8 );
+
+    std::array<uint8_t, 13> ihdr;
+    ihdr[0] = uint8_t( frame.width >> 24 );
+    ihdr[1] = uint8_t( frame.width >> 16 );
+    ihdr[2] = uint8_t( frame.width >> 8 );
+    ihdr[3] = uint8_t( frame.width );
+    ihdr[4] = uint8_t( frame.height >> 24 );
+    ihdr[5] = uint8_t( frame.height >> 16 );
+    ihdr[6] = uint8_t( frame.height >> 8 );
+    ihdr[7] = uint8_t( frame.height );
+    ihdr[8] = info.bitDepth;
+    ihdr[9] = info.colorType;
+    ihdr[10] = info.compression;
+    ihdr[11] = info.filter;
+    ihdr[12] = info.interlace;
+
+    if( !AppendPngChunk( out, "IHDR", ihdr.data(), ihdr.size() ) ) return {};
+    for( const auto& chunk : info.chunks )
+    {
+        if( !AppendPngChunk( out, chunk.name, chunk.data.data(), chunk.data.size() ) ) return {};
+    }
+    if( !AppendPngChunk( out, "IDAT", frame.data.data(), frame.data.size() ) ) return {};
+    if( !AppendPngChunk( out, "IEND", nullptr, 0 ) ) return {};
+
+    return out;
+}
+
+void BlendOver( uint8_t* dst, const uint8_t* src )
+{
+    const uint32_t sa = src[3];
+    if( sa == 0 ) return;
+    if( sa == 255 )
+    {
+        memcpy( dst, src, 4 );
+        return;
+    }
+
+    const uint32_t da = dst[3];
+    const uint32_t inv = 255 - sa;
+    const uint32_t oaNum = sa * 255 + da * inv;
+    const uint32_t oa = ( oaNum + 127 ) / 255;
+    if( oa == 0 )
+    {
+        dst[0] = dst[1] = dst[2] = dst[3] = 0;
+        return;
+    }
+
+    for( int c = 0; c < 3; c++ )
+    {
+        const uint32_t num = uint32_t( src[c] ) * sa * 255 + uint32_t( dst[c] ) * da * inv;
+        dst[c] = uint8_t( ( num + oaNum / 2 ) / oaNum );
+    }
+    dst[3] = uint8_t( oa );
 }
 
 int FindPngOrientation( const uint8_t* buf, size_t size )
@@ -227,6 +508,129 @@ bool IccGamutIsWide( cmsHPROFILE prof )
 }
 
 } // namespace
+
+bool PngLoader::IsAnimated()
+{
+    if( !m_buf ) return false;
+    m_buf->MakeReady();
+
+    bool animated = false;
+    WalkPngChunks( (const uint8_t*)m_buf->data(), m_buf->size(), [&]( const uint8_t* name, const uint8_t* data, uint32_t length )
+    {
+        if( memcmp( name, "acTL", 4 ) == 0 )
+        {
+            if( length == 8 ) animated = ReadBE32( data ) > 1;
+            return false;
+        }
+        if( memcmp( name, "IDAT", 4 ) == 0 ) return false;
+        return true;
+    } );
+    return animated;
+}
+
+std::unique_ptr<BitmapAnim> PngLoader::LoadAnim()
+{
+    if( !m_buf ) return nullptr;
+    m_buf->MakeReady();
+
+    ApngInfo info;
+    if( !ParseApng( (const uint8_t*)m_buf->data(), m_buf->size(), info ) ) return nullptr;
+    if( info.frames.size() <= 1 ) return nullptr;
+
+    const int orientation = FindPngOrientation( (const uint8_t*)m_buf->data(), m_buf->size() );
+    const uint64_t canvasPixels = uint64_t( info.width ) * info.height;
+    if( canvasPixels > std::numeric_limits<size_t>::max() / 4 ) return nullptr;
+    const size_t canvasSize = size_t( canvasPixels ) * 4;
+
+    std::vector<uint8_t> canvas( canvasSize, 0 );
+    std::vector<uint8_t> previous;
+    auto anim = std::make_unique<BitmapAnim>( uint32_t( info.frames.size() ) );
+
+    for( size_t i = 0; i < info.frames.size(); i++ )
+    {
+        const auto& frame = info.frames[i];
+
+        auto png = BuildFramePng( info, frame );
+        if( png.empty() )
+        {
+            mclog( LogLevel::Error, "APNG frame %zu couldn't be assembled", i );
+            return nullptr;
+        }
+
+        auto buf = std::make_shared<MemoryBuffer>( std::move( png ) );
+        PngLoader frameLoader( buf, m_tonemap, m_td );
+        if( !frameLoader.IsValid() ) return nullptr;
+
+        auto bmp = frameLoader.Load();
+        if( !bmp || bmp->Width() != frame.width || bmp->Height() != frame.height )
+        {
+            mclog( LogLevel::Error, "APNG frame %zu decode failed", i );
+            return nullptr;
+        }
+
+        const uint64_t rectPixels = uint64_t( frame.width ) * frame.height;
+        if( rectPixels > std::numeric_limits<size_t>::max() / 4 ) return nullptr;
+        const size_t rectBytes = size_t( rectPixels ) * 4;
+
+        if( frame.disposeOp == 2 )
+        {
+            previous.resize( rectBytes );
+            for( uint32_t y = 0; y < frame.height; y++ )
+            {
+                const size_t dstOffset = size_t( y ) * frame.width * 4;
+                const size_t srcOffset = ( size_t( frame.yOffset + y ) * info.width + frame.xOffset ) * 4;
+                memcpy( previous.data() + dstOffset, canvas.data() + srcOffset, size_t( frame.width ) * 4 );
+            }
+        }
+
+        const uint8_t* src = bmp->Data();
+        for( uint32_t y = 0; y < frame.height; y++ )
+        {
+            uint8_t* dst = canvas.data() + ( size_t( frame.yOffset + y ) * info.width + frame.xOffset ) * 4;
+            const uint8_t* srcRow = src + size_t( y ) * frame.width * 4;
+            if( frame.blendOp == 0 )
+            {
+                memcpy( dst, srcRow, size_t( frame.width ) * 4 );
+            }
+            else
+            {
+                for( uint32_t x = 0; x < frame.width; x++ )
+                {
+                    BlendOver( dst + x * 4, srcRow + x * 4 );
+                }
+            }
+        }
+
+        auto out = std::make_shared<Bitmap>( info.width, info.height, orientation );
+        memcpy( out->Data(), canvas.data(), canvasSize );
+        // EXIF orientation applies to the composed canvas, not individual APNG frame rectangles.
+        if( orientation > 1 ) out->NormalizeOrientation();
+
+        const uint32_t den = frame.delayDen == 0 ? 100 : frame.delayDen;
+        const uint64_t delayUs64 = uint64_t( frame.delayNum ) * 1000000ull / den;
+        const uint32_t delayUs = delayUs64 > std::numeric_limits<uint32_t>::max() ? std::numeric_limits<uint32_t>::max() : uint32_t( delayUs64 );
+        anim->AddFrame( std::move( out ), delayUs );
+
+        if( frame.disposeOp == 1 )
+        {
+            for( uint32_t y = 0; y < frame.height; y++ )
+            {
+                uint8_t* row = canvas.data() + ( size_t( frame.yOffset + y ) * info.width + frame.xOffset ) * 4;
+                memset( row, 0, size_t( frame.width ) * 4 );
+            }
+        }
+        else if( frame.disposeOp == 2 )
+        {
+            for( uint32_t y = 0; y < frame.height; y++ )
+            {
+                uint8_t* dst = canvas.data() + ( size_t( frame.yOffset + y ) * info.width + frame.xOffset ) * 4;
+                memcpy( dst, previous.data() + size_t( y ) * frame.width * 4, size_t( frame.width ) * 4 );
+            }
+        }
+    }
+
+    return anim;
+}
 
 void PngLoader::ReadFromBuffer( png_structp png, png_bytep data, png_size_t length )
 {

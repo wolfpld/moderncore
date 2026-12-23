@@ -302,6 +302,7 @@ target_link_libraries(mcoreimage PRIVATE
     ${RSVG_LINK_LIBRARIES}
     ${TIFF_LINK_LIBRARIES}
     ${WEBP_LINK_LIBRARIES}
+    ${ZLIB_LINK_LIBRARIES}
 )
 target_include_directories(mcoreimage PRIVATE
     ${CAIRO_INCLUDE_DIRS}

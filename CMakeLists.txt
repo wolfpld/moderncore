@@ -248,6 +248,7 @@ target_link_libraries(mcoreutil PRIVATE
     ${LCMS_LINK_LIBRARIES}
     ${LZ4_LINK_LIBRARIES}
     ${PNG_LINK_LIBRARIES}
+    ${ZLIB_LINK_LIBRARIES}
 )
 target_include_directories(mcoreutil PUBLIC
     ${EXR_INCLUDE_DIRS}
@@ -255,6 +256,7 @@ target_include_directories(mcoreutil PUBLIC
     ${LZ4_INCLUDE_DIRS}
     ${stb_image_resize_SOURCE_DIR}
     ${PNG_INCLUDE_DIRS}
+    ${ZLIB_INCLUDE_DIRS}
 )
 if(APPLE)
     target_compile_definitions(mcoreutil PRIVATE DISABLE_CALLSTACK)

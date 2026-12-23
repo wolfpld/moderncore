@@ -605,11 +605,15 @@ void Viewport::KeyDown( uint32_t key, int mods )
         auto tex = m_view->GetImage();
         if( !tex ) return;
 
-        std::vector<nfdu8filteritem_t> filters = {
-            nfdu8filteritem_t { "PNG image", "*.png" },
-        };
+        std::shared_ptr<BitmapAnim> anim;
+        if( m_view->IsAnimated() ) anim = m_view->SnapshotAnimation();
+        const bool animated = anim && anim->FrameCount() > 0;
         const auto isHdr = tex->Format() == HdrFormat;
-        if( isHdr ) filters.emplace_back( nfdu8filteritem_t { "EXR image", "*.exr" } );
+
+        std::vector<nfdu8filteritem_t> filters;
+        if( animated ) filters.emplace_back( nfdu8filteritem_t { "APNG image", "*.apng" } );
+        filters.emplace_back( nfdu8filteritem_t { "PNG image", "*.png" } );
+        if( !animated && isHdr ) filters.emplace_back( nfdu8filteritem_t { "EXR image", "*.exr" } );
         nfdsavedialogu8args_t args = {
             .filterList = filters.data(),
             .filterCount = (nfdfiltersize_t)filters.size(),
@@ -625,22 +629,37 @@ void Viewport::KeyDown( uint32_t key, int mods )
             auto str = std::string( path );
             NFD_FreePathU8( path );
 
-            ImageType type;
-            if( str.ends_with( ".png" ) )
+            if( animated )
             {
-                type = ImageType::Png;
-            }
-            else if( isHdr && str.ends_with( ".exr" ) )
-            {
-                type = ImageType::Exr;
+                if( str.ends_with( ".png" ) )
+                {
+                    anim->GetFrame( 0 ).bmp->SavePng( str.c_str(), 1 );
+                }
+                else
+                {
+                    if( !str.ends_with( ".apng" ) ) str += ".apng";
+                    anim->SaveApng( str.c_str(), 1 );
+                }
             }
             else
             {
-                str += ".png";
-                type = ImageType::Png;
-            }
+                ImageType type;
+                if( str.ends_with( ".png" ) )
+                {
+                    type = ImageType::Png;
+                }
+                else if( isHdr && str.ends_with( ".exr" ) )
+                {
+                    type = ImageType::Exr;
+                }
+                else
+                {
+                    str += ".png";
+                    type = ImageType::Png;
+                }
 
-            SaveImage( str.c_str(), type, tex, *m_device, m_td.get() );
+                SaveImage( str.c_str(), type, tex, *m_device, m_td.get() );
+            }
 
             std::lock_guard lock( m_lock );
             m_origin = str.substr( str.find_last_of( '/' ) + 1 );

@@ -62,6 +62,8 @@ public:
 
     [[nodiscard]] std::function<std::unique_ptr<TextureChunkSink>()> ChunkSinkFactory();
     std::shared_ptr<ImageModel> GetImage();
+    [[nodiscard]] bool IsAnimated() { std::lock_guard lock( m_lock ); return m_anim != nullptr; }
+    std::shared_ptr<BitmapAnim> SnapshotAnimation();
     std::pair<std::shared_ptr<ImageModel>, uint64_t> SnapshotModel();
     [[nodiscard]] VkFormat RenderFormat() { std::lock_guard lock( m_lock ); return m_renderFormat; }
 

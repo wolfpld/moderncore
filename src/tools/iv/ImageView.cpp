@@ -556,6 +556,32 @@ std::shared_ptr<ImageModel> ImageView::GetImage()
     return m_texture;
 }
 
+std::shared_ptr<BitmapAnim> ImageView::SnapshotAnimation()
+{
+    std::vector<std::shared_ptr<Texture>> textures;
+    std::vector<uint32_t> delays;
+    {
+        std::lock_guard lock( m_lock );
+        if( !m_anim ) return {};
+        textures.reserve( m_anim->frames.size() );
+        delays.reserve( m_anim->frames.size() );
+        for( const auto& frame : m_anim->frames )
+        {
+            textures.push_back( frame.texture );
+            delays.push_back( frame.delayUs );
+        }
+    }
+
+    auto anim = std::make_shared<BitmapAnim>( uint32_t( textures.size() ) );
+    for( size_t i = 0; i < textures.size(); i++ )
+    {
+        auto bmp = textures[i]->ReadbackSdr( *m_device );
+        if( !bmp ) return {};
+        anim->AddFrame( std::move( bmp ), delays[i] );
+    }
+    return anim;
+}
+
 std::pair<std::shared_ptr<ImageModel>, uint64_t> ImageView::SnapshotModel()
 {
     std::lock_guard lock( m_lock );

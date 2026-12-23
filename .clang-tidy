@@ -29,6 +29,7 @@ Checks:
 	-misc-unused-parameters,
 	-misc-use-anonymous-namespace,
 	-modernize-avoid-c-arrays,
+	-modernize-avoid-c-style-cast,
 	-modernize-deprecated-headers,
 	-modernize-use-default-member-init,
 	-modernize-use-designated-initializers,

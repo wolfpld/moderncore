@@ -889,9 +889,15 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                 if( m_cmyk || extensions )
                 {
                     for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * width * 4;
-                    const JDIMENSION got = jpeg_read_scanlines( m_cinfo, rowPtrs.data(), want );
-                    if( got == 0 ) break;
-                    emitChunk( (uint32_t)got );
+                    uint32_t n = 0;
+                    while( n < want )
+                    {
+                        const JDIMENSION got = jpeg_read_scanlines( m_cinfo, rowPtrs.data() + n, want - n );
+                        if( got == 0 ) break;
+                        n += (uint32_t)got;
+                    }
+                    if( n == 0 ) break;
+                    emitChunk( n );
                 }
                 else
                 {

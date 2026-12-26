@@ -152,7 +152,8 @@ void WritePng( const char* path, const std::vector<uint8_t>& px, uint32_t w, uin
     fclose( f );
 }
 
-void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, bool subsample, bool progressive = false )
+void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, bool subsample, bool progressive = false,
+                const std::vector<uint8_t>* icc = nullptr )
 {
     auto* f = fopen( path, "wb" );
     REQUIRE( f );
@@ -174,6 +175,7 @@ void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, u
         cmi.comp_info[0].v_samp_factor = 1;
     }
     jpeg_start_compress( &cmi, TRUE );
+    if( icc ) jpeg_write_icc_profile( &cmi, icc->data(), (unsigned int)icc->size() );
     while( cmi.next_scanline < h )
     {
         JSAMPLE* row = (JSAMPLE*)&rgb[(size_t)cmi.next_scanline * w * 3];
@@ -182,6 +184,18 @@ void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, u
     jpeg_finish_compress( &cmi );
     jpeg_destroy_compress( &cmi );
     fclose( f );
+}
+
+[[nodiscard]] std::vector<uint8_t> SaveSrgbProfile()
+{
+    auto* prof = cmsCreate_sRGBProfile();
+    REQUIRE( prof );
+    cmsUInt32Number sz = 0;
+    REQUIRE( cmsSaveProfileToMem( prof, nullptr, &sz ) );
+    std::vector<uint8_t> icc( sz );
+    REQUIRE( cmsSaveProfileToMem( prof, icc.data(), &sz ) );
+    cmsCloseProfile( prof );
+    return icc;
 }
 
 void WriteTiff( const char* path, const std::vector<uint8_t>& px, uint32_t w, uint32_t h, bool tiled, int spp = 3, bool miniswhite = false )
@@ -286,7 +300,7 @@ TEST_CASE( "RowSink chunkBuf contract across streaming loaders", "[rowsink][cont
         CHECK( sink.m_counts.size() > 1 );
         CHECK( sink.m_orientation == 0 );
     }
-    SECTION( "JPEG baseline streams multiple chunks" )
+    SECTION( "JPEG baseline streams chunks at chunkBuf capacity" )
     {
         const uint32_t w = 64, h = 5000;
         const auto px = MakeRgba( w, h );
@@ -299,7 +313,26 @@ TEST_CASE( "RowSink chunkBuf contract across streaming loaders", "[rowsink][cont
         REQUIRE( loader->SupportsChunks() );
         RecordingSink sink( false );
         REQUIRE( loader->LoadChunks( sink ) );
-        CHECK( sink.m_counts.size() > 1 );
+        CHECK( sink.m_counts.size() == 2 );
+        CHECK( sink.m_counts[0] == 4096 );
+        CHECK( sink.m_counts[1] == 904 );
+        CHECK( Sum( sink.m_counts ) == h );
+    }
+    SECTION( "JPEG 4:2:0 accumulates two-row scanline reads into one chunkBuf" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto path = tmp.filePath( "a420.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true );
+        auto loader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral );
+        REQUIRE( loader );
+        RecordingSink sink( false );
+        REQUIRE( loader->LoadChunks( sink ) );
+        CHECK( sink.m_counts.size() == 2 );
+        CHECK( sink.m_counts[0] == 512 );
+        CHECK( sink.m_counts[1] == 88 );
         CHECK( Sum( sink.m_counts ) == h );
     }
     SECTION( "EXR streams chunks" )
@@ -668,13 +701,7 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
     {
         const uint32_t w = 1024, h = 600;
         const auto px = MakeRgba( w, h );
-        auto* prof = cmsCreate_sRGBProfile();
-        REQUIRE( prof );
-        cmsUInt32Number sz = 0;
-        REQUIRE( cmsSaveProfileToMem( prof, nullptr, &sz ) );
-        std::vector<uint8_t> icc( sz );
-        REQUIRE( cmsSaveProfileToMem( prof, icc.data(), &sz ) );
-        cmsCloseProfile( prof );
+        const auto icc = SaveSrgbProfile();
         const auto path = tmp.filePath( "icc.png" );
         WritePng( path.c_str(), px, w, h, 8, false, 0, &icc );
         TaskDispatch td( 3, "ticcp" );
@@ -799,6 +826,47 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
         bool opaque = true;
         for( size_t i = 3; i < sink.m_pixels.size(); i += 4 ) opaque &= sink.m_pixels[i] == 0xFF;
         CHECK( opaque );
+    }
+    SECTION( "JPEG ICC chunks and progressive decode keep opaque alpha" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto icc = SaveSrgbProfile();
+        const auto path = tmp.filePath( "icc.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true, false, &icc );
+        TaskDispatch td( 3, "tjicc" );
+        auto loader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        REQUIRE( loader->IsHdr() );
+        RecordingSink sink( false );
+        REQUIRE( loader->LoadChunks( sink ) );
+        CHECK( sink.m_counts.size() == 2 );
+        CHECK( sink.m_counts[0] == 512 );
+        CHECK( sink.m_counts[1] == 88 );
+        CHECK( Sum( sink.m_counts ) == h );
+        auto refLoader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+        REQUIRE( refLoader );
+        RecordingSink ref( false );
+        REQUIRE( refLoader->LoadChunks( ref ) );
+        CHECK( sink.m_pixels == ref.m_pixels );
+        bool opaque = true;
+        for( size_t i = 3; i < sink.m_pixels.size(); i += 4 ) opaque &= sink.m_pixels[i] == 0xFF;
+        CHECK( opaque );
+
+        const auto progPath = tmp.filePath( "iccprog.jpg" );
+        WriteJpeg( progPath.c_str(), rgb, w, h, true, true, &icc );
+        auto progLoader = GetImageLoader( progPath.c_str(), ToneMap::Operator::PbrNeutral );
+        REQUIRE( progLoader );
+        REQUIRE( progLoader->IsHdr() );
+        RecordingSink progSink( false );
+        REQUIRE( progLoader->LoadChunks( progSink ) );
+        CHECK( progSink.m_counts.size() == 1 );
+        CHECK( Sum( progSink.m_counts ) == h );
+        bool progOpaque = true;
+        for( size_t i = 3; i < progSink.m_pixels.size(); i += 4 ) progOpaque &= progSink.m_pixels[i] == 0xFF;
+        CHECK( progOpaque );
     }
     SECTION( "EXR fast-path chunks equal raw scanline read" )
     {

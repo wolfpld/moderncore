@@ -1,3 +1,4 @@
+#include <memory>
 #include <vector>
 
 #include <ImfChromaticities.h>
@@ -16,6 +17,7 @@
 #include "util/Colorspace.hpp"
 #include "util/DataBuffer.hpp"
 #include "util/FileWrapper.hpp"
+#include "util/IccTransform.hpp"
 #include "util/Panic.hpp"
 #include "util/TaskDispatch.hpp"
 #include "util/Tonemapper.hpp"
@@ -166,11 +168,10 @@ bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
         return false;
     }
 
-    cmsHTRANSFORM transform = nullptr;
     cmsHPROFILE profileIn = nullptr;
     cmsHPROFILE profileOut = nullptr;
+    std::unique_ptr<IccTransform> icc;
     std::vector<Imf::Rgba> chunkBuf;
-    std::vector<half_float::half> out;
     try
     {
         const auto chroma = m_exr->header().findTypedAttribute<OPENEXR_IMF_INTERNAL_NAMESPACE::ChromaticitiesAttribute>( "chromaticities" );
@@ -203,9 +204,9 @@ bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
                 profileIn = cmsCreateRGBProfile( &white709, &primaries709, linear3 );
                 profileOut = cmsCreateRGBProfile( &white709, &primaries2020, linear3 );
             }
-            transform = cmsCreateTransform( profileIn, TYPE_RGBA_HALF_FLT, profileOut, TYPE_RGBA_HALF_FLT, INTENT_PERCEPTUAL, 0 );
             cmsFreeToneCurve( linear );
-            if( !transform )
+            if( profileIn && profileOut ) icc = std::make_unique<IccTransform>( profileIn, profileOut );
+            if( !icc )
             {
                 mclog( LogLevel::Warning, "EXR: color transform unavailable for declared chromaticities, left uncorrected" );
                 if( profileIn )
@@ -225,7 +226,6 @@ bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
         const uint32_t chunkRows = (uint32_t)std::max<int64_t>( 1, std::min<int64_t>( height, chunkBudget ) );
 
         chunkBuf.resize( (size_t)width * chunkRows );
-        if( !fastPath && transform ) out.resize( (size_t)width * 4 * chunkRows );
 
         for( int y = 0; y < height; y += chunkRows )
         {
@@ -234,43 +234,14 @@ bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
             m_exr->setFrameBuffer( chunkBuf.data() - dw.min.x - int64_t( scanFirst ) * width, 1, width );
             m_exr->readPixels( scanFirst, scanFirst + n - 1 );
 
-            if( fastPath || !transform )
-            {
-                FixAlpha( (half_float::half*)chunkBuf.data(), (size_t)width * n );
-                sink.Push( chunkBuf.data(), n );
-            }
-            else
-            {
-                auto dst = out.data();
-                if( m_td )
-                {
-                    auto src = chunkBuf.data();
-                    size_t sz = (size_t)width * n;
-                    size_t off = 0;
-                    while( sz > 0 )
-                    {
-                        const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
-                        m_td->Queue( [src, dst, off, chunk, transform] {
-                            cmsDoTransform( transform, src + off, dst + off * 4, chunk );
-                            FixAlpha( dst + off * 4, chunk );
-                        } );
-                        off += chunk;
-                        sz -= chunk;
-                    }
-                    m_td->Sync();
-                }
-                else
-                {
-                    cmsDoTransform( transform, chunkBuf.data(), dst, (size_t)width * n );
-                    FixAlpha( dst, (size_t)width * n );
-                }
-                sink.Push( dst, n );
-            }
+            if( !fastPath && icc ) icc->RunHalf( m_td, (uint16_t*)chunkBuf.data(), (size_t)width * n );
+            FixAlpha( (half_float::half*)chunkBuf.data(), (size_t)width * n );
+            sink.Push( chunkBuf.data(), n );
         }
 
         sink.Finish();
 
-        if( transform ) cmsDeleteTransform( transform );
+        icc.reset();
         if( profileIn ) cmsCloseProfile( profileIn );
         if( profileOut ) cmsCloseProfile( profileOut );
 
@@ -280,7 +251,7 @@ bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
     {
         mclog( LogLevel::Error, "EXR: chunk decode failed: %s", ex.what() );
         if( m_td ) m_td->Sync();
-        if( transform ) cmsDeleteTransform( transform );
+        icc.reset();
         if( profileIn ) cmsCloseProfile( profileIn );
         if( profileOut ) cmsCloseProfile( profileOut );
         sink.Abort();

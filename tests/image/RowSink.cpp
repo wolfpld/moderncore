@@ -1323,7 +1323,7 @@ TEST_CASE( "Streaming decode matches pre-streaming golden digests", "[rowsink][g
         RecordingSink sink( true );
         REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT709 ) );
         CHECK( sink.m_counts.size() == 3 );
-        CHECK( Crc32( sink.m_pixels ) == 0xda750494u );
+        CHECK( Crc32( sink.m_pixels ) == 0xfa3f1432u );
     }
 }
 

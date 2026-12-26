@@ -661,6 +661,7 @@ bool PngLoader::LoadChunks( RowSink& sink )
 
     cmsHPROFILE profileIn = nullptr;
     cmsHTRANSFORM transform = nullptr;
+    std::unique_ptr<FastIccTransform> fast;
     std::vector<uint8_t> chunkBuf;
     std::vector<png_bytep> rowPtrs;
 
@@ -730,8 +731,13 @@ bool PngLoader::LoadChunks( RowSink& sink )
         if( profileIn )
         {
             auto profileOut = cmsCreate_sRGBProfile();
-            transform = cmsCreateTransform( profileIn, TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
-            if( !transform ) mclog( LogLevel::Warning, "PNG colour profile not transformable, left uncorrected" );
+            if( profileOut )
+            {
+                fast = std::make_unique<FastIccTransform>( profileIn, profileOut );
+                if( !fast->PrepareU8() ) fast.reset();
+            }
+            if( !fast ) transform = cmsCreateTransform( profileIn, TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
+            if( !fast && !transform ) mclog( LogLevel::Warning, "PNG colour profile not transformable, left uncorrected" );
             cmsCloseProfile( profileOut );
         }
 
@@ -742,7 +748,8 @@ bool PngLoader::LoadChunks( RowSink& sink )
                 for( uint32_t i = 0; i < height; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, rowPtrs.data(), nullptr, height );
             }
-            if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, height ) );
+            if( fast ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, height ) );
+            else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, height ) );
             for( png_uint_32 y = 0; y < height; y += chunkRows )
             {
                 const uint32_t n = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
@@ -756,7 +763,8 @@ bool PngLoader::LoadChunks( RowSink& sink )
                 const uint32_t n = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
                 for( uint32_t i = 0; i < n; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, rowPtrs.data(), nullptr, n );
-                if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
+                if( fast ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
+                else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
                 sink.Push( chunkBuf.data(), n );
             }
         }
@@ -770,6 +778,7 @@ bool PngLoader::LoadChunks( RowSink& sink )
             mclog( LogLevel::Warning, "PNG trailer error: %s", e.what() );
         }
 
+        fast.reset();
         if( transform ) { cmsDeleteTransform( transform ); transform = nullptr; }
         if( profileIn ) { cmsCloseProfile( profileIn ); profileIn = nullptr; }
         sink.Finish();
@@ -784,6 +793,7 @@ bool PngLoader::LoadChunks( RowSink& sink )
         mclog( LogLevel::Error, "PNG decode failed: out of memory for %ux%u image", width, height );
     }
     if( m_td ) m_td->Sync();
+    fast.reset();
     if( transform ) cmsDeleteTransform( transform );
     if( profileIn ) cmsCloseProfile( profileIn );
     sink.Abort();

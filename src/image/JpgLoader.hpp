@@ -8,6 +8,7 @@
 #include "util/NoCopy.hpp"
 
 class Bitmap;
+class FileBuffer;
 class FileWrapper;
 class TaskDispatch;
 struct Channel;
@@ -16,7 +17,7 @@ struct jpeg_decompress_struct;
 class JpgLoader : public ImageLoader
 {
 public:
-    explicit JpgLoader( std::shared_ptr<FileWrapper> file, TaskDispatch* td );
+    explicit JpgLoader( const std::shared_ptr<FileWrapper>& file, TaskDispatch* td );
     ~JpgLoader() override;
     NoCopy( JpgLoader );
 
@@ -34,6 +35,7 @@ public:
 
 private:
     [[nodiscard]] bool Open();
+    [[nodiscard]] const uint8_t* MappedData() const;
 
     std::unique_ptr<pugi::xml_document> LoadXmp( jpeg_decompress_struct* cinfo );
     [[nodiscard]] std::unique_ptr<Bitmap> LoadNoColorspace();
@@ -42,7 +44,7 @@ private:
     bool LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSink* sink );
 
     bool m_valid;
-    std::shared_ptr<FileWrapper> m_file;
+    std::unique_ptr<FileBuffer> m_buf;
 
     TaskDispatch* m_td;
 
@@ -52,6 +54,6 @@ private:
     bool m_cmyk;
     bool m_grayScale;
     int m_orientation;
-    int m_gainMapOffset;
+    int64_t m_gainMapOffset;
     bool m_isIso;
 };

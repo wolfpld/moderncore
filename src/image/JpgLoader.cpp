@@ -17,6 +17,7 @@
 #include "util/BitmapHdr.hpp"
 #include "util/Colorspace.hpp"
 #include "util/EmbedData.hpp"
+#include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/HalfConv.hpp"
 #include "util/IccTransform.hpp"
@@ -27,18 +28,19 @@
 
 #include "data/CmykIcm.hpp"
 
-JpgLoader::JpgLoader( std::shared_ptr<FileWrapper> file, TaskDispatch* td )
-    : m_file( std::move( file ) )
-    , m_td( td )
+JpgLoader::JpgLoader( const std::shared_ptr<FileWrapper>& file, TaskDispatch* td )
+    : m_td( td )
     , m_cinfo( nullptr )
     , m_iccData( nullptr )
     , m_cmyk( false )
     , m_grayScale( false )
     , m_gainMapOffset( -1 )
 {
-    fseek( *m_file, 0, SEEK_SET );
-    uint8_t hdr[2];
-    m_valid = fread( hdr, 1, 2, *m_file ) == 2 && hdr[0] == 0xFF && hdr[1] == 0xD8;
+    m_buf = std::make_unique<FileBuffer>( file );
+    m_buf->MakeReady();
+
+    const auto* mapped = MappedData();
+    m_valid = mapped && m_buf->size() >= 2 && mapped[0] == 0xFF && mapped[1] == 0xD8;
 }
 
 JpgLoader::~JpgLoader()
@@ -49,6 +51,11 @@ JpgLoader::~JpgLoader()
         jpeg_destroy_decompress( m_cinfo );
         delete m_cinfo;
     }
+}
+
+const uint8_t* JpgLoader::MappedData() const
+{
+    return reinterpret_cast<const uint8_t*>( m_buf->data() );
 }
 
 bool JpgLoader::IsValidSignature( const uint8_t* buf, size_t size )
@@ -799,10 +806,9 @@ cmsHPROFILE CreateLinearProfileFromICC( const void* icc, unsigned int size )
 }
 }
 
-static bool ProbeAlternateSpace( FILE* file, int offset, cmsHPROFILE& altProfile )
+static bool ProbeAlternateSpace( const uint8_t* mapped, size_t mappedSize, int64_t offset, cmsHPROFILE& altProfile )
 {
     altProfile = nullptr;
-    if( fseek( file, offset, SEEK_SET ) ) return false;
 
     jpeg_decompress_struct cinfo;
     JpgErrorMgr jerr;
@@ -815,7 +821,7 @@ static bool ProbeAlternateSpace( FILE* file, int offset, cmsHPROFILE& altProfile
     }
 
     jpeg_create_decompress( &cinfo );
-    jpeg_stdio_src( &cinfo, file );
+    jpeg_mem_src( &cinfo, mapped + (size_t)offset, (unsigned long)( mappedSize - (size_t)offset ) );
     jpeg_save_markers( &cinfo, JPEG_APP0 + 2, 0xFFFF );
     jpeg_read_header( &cinfo, TRUE );
 
@@ -1106,7 +1112,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
 std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray )
 {
     gray = false;
-    fseek( *m_file, m_gainMapOffset, SEEK_SET );
+    const uint8_t* mapped = MappedData();
 
     jpeg_decompress_struct gcinfo;
     JpgErrorMgr jerr;
@@ -1126,7 +1132,7 @@ std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Ch
     }
 
     jpeg_create_decompress( &gcinfo );
-    jpeg_stdio_src( &gcinfo, *m_file );
+    jpeg_mem_src( &gcinfo, mapped + (size_t)m_gainMapOffset, (unsigned long)( m_buf->size() - (size_t)m_gainMapOffset ) );
     jpeg_save_markers( &gcinfo, JPEG_APP0 + 1, 0xFFFF );
     jpeg_save_markers( &gcinfo, JPEG_APP0 + 2, 0xFFFF );
     jpeg_read_header( &gcinfo, TRUE );
@@ -1340,10 +1346,10 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     const uint32_t height = m_cinfo->image_height;
     if( !width || !height ) return false;
 
-    const long baseFilePos = ftell( *m_file );
+    const uint8_t* mapped = MappedData();
 
     cmsHPROFILE rawAlt = nullptr;
-    if( m_isIso && m_gainMapOffset >= 0 && ProbeAlternateSpace( *m_file, m_gainMapOffset, rawAlt ) )
+    if( m_isIso && m_gainMapOffset >= 0 && ProbeAlternateSpace( mapped, m_buf->size(), m_gainMapOffset, rawAlt ) )
     {
         mclog( LogLevel::Info, "JPEG: Applying gain map in the alternate colour space" );
     }
@@ -1353,7 +1359,6 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     bool gainGray = false;
     std::unique_ptr<float[]> gainPlane;
     if( m_gainMapOffset >= 0 ) gainPlane = PrepareGainMap( width, height, ch, gainGray );
-    fseek( *m_file, baseFilePos, SEEK_SET );
 
     CmsToneCurveHandle linear( cmsBuildGamma( nullptr, 1 ) );
     cmsToneCurve* linear3[3] = { linear.get(), linear.get(), linear.get() };
@@ -1518,29 +1523,28 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     }
 }
 
-// Returns the file position of the MPF TIFF header (first byte after the 'MPF\0' fourcc), or -1.
-static int FindMpfTiffHeader( FILE* file )
+// Returns the offset of the MPF TIFF header (first byte after the 'MPF\0' fourcc), or -1.
+static int FindMpfTiffHeader( const uint8_t* data, size_t size )
 {
-    if( fseek( file, 2, SEEK_SET ) ) return -1;  // skip Start-Of-Image
+    size_t pos = 2;  // skip Start-Of-Image
     for( int steps = 4096; steps > 0; steps-- )  // positions advance monotonically. The cap is only defense in depth
     {
-        int c;
-        do { c = fgetc( file ); } while( c == 0xFF );
-        if( c == EOF || c == 0x00 ) return -1;
-        const int marker = c;
+        while( pos < size && data[pos] == 0xFF ) pos++;
+        if( pos >= size || data[pos] == 0x00 ) return -1;
+        const int marker = data[pos++];
         if( marker == 0xDA || marker == 0xD9 ) return -1;  // SOS, EOI
         if( ( marker >= 0xD0 && marker <= 0xD9 ) || marker == 0x01 ) continue;
-        uint8_t lenBuf[2];
-        if( fread( lenBuf, 1, 2, file ) != 2 ) return -1;
-        const long len = ( lenBuf[0] << 8 ) | lenBuf[1];
+        if( pos + 2 > size ) return -1;
+        const size_t len = ( data[pos] << 8 ) | data[pos + 1];
+        pos += 2;
         if( len < 2 ) return -1;
-        const long payload = ftell( file );
+        const size_t payload = pos;
         if( marker == 0xE2 && len >= 6 )
         {
-            uint32_t fourcc;
-            if( fread( &fourcc, 1, 4, file ) == 4 && memcmp( &fourcc, "MPF\0", 4 ) == 0 ) return (int)ftell( file );
+            if( payload + 4 <= size && memcmp( data + payload, "MPF\0", 4 ) == 0 ) return (int)( payload + 4 );
         }
-        if( fseek( file, payload + len - 2, SEEK_SET ) ) return -1;
+        pos = payload + len - 2;
+        if( pos > size ) return -1;
     }
     return -1;
 }
@@ -1563,7 +1567,7 @@ bool JpgLoader::Open()
     CheckPanic( m_valid, "Invalid JPEG file" );
     CheckPanic( !m_cinfo, "Already opened" );
 
-    fseek( *m_file, 0, SEEK_SET );
+    const uint8_t* mapped = MappedData();
 
     m_cinfo = new jpeg_decompress_struct();
 
@@ -1573,7 +1577,7 @@ bool JpgLoader::Open()
     if( setjmp( jerr.setjmp_buffer ) ) return false;
 
     jpeg_create_decompress( m_cinfo );
-    jpeg_stdio_src( m_cinfo, *m_file );
+    jpeg_mem_src( m_cinfo, mapped, (unsigned long)m_buf->size() );
     jpeg_save_markers( m_cinfo, JPEG_APP0 + 1, 0xFFFF );
     jpeg_save_markers( m_cinfo, JPEG_APP0 + 2, 0xFFFF );
     jpeg_read_header( m_cinfo, TRUE );
@@ -1675,7 +1679,7 @@ bool JpgLoader::Open()
                                 // Undefined or GainMap
                                 if( j > 0 && ( attr == 0 || ( attr & 0xFFFFFF ) == 0x050000 ) )
                                 {
-                                    m_gainMapOffset = (int)offset;
+                                    m_gainMapOffset = (int64_t)offset;
                                     break;
                                 }
                             }
@@ -1692,22 +1696,23 @@ bool JpgLoader::Open()
     // Gain map offset is relative to the MPF TIFF header, whose location is not reported by libjpeg.
     if( m_gainMapOffset >= 0 )
     {
-        const auto filePos = ftell( *m_file );
-        const int tiffPos = FindMpfTiffHeader( *m_file );
-        if( tiffPos < 0 || (int64_t)m_gainMapOffset + tiffPos > INT32_MAX ) m_gainMapOffset = -1;
-        else m_gainMapOffset += tiffPos;
-        if( m_gainMapOffset >= 0 )  // the resolved entry must point at the secondary image's SOI marker
+        const int tiffPos = FindMpfTiffHeader( mapped, m_buf->size() );
+        if( tiffPos < 0 )
         {
-            uint8_t soi[2] = {};
-            if( fseek( *m_file, m_gainMapOffset, SEEK_SET ) ||
-                fread( soi, 1, 2, *m_file ) != 2 || soi[0] != 0xFF || soi[1] != 0xD8 )
+            m_gainMapOffset = -1;
+        }
+        else
+        {
+            m_gainMapOffset += tiffPos;
+            // the resolved entry must point at the secondary image's SOI marker
+            const size_t off = (size_t)m_gainMapOffset;
+            if( off > m_buf->size() || m_buf->size() - off < 2 || mapped[off] != 0xFF || mapped[off + 1] != 0xD8 )
             {
                 m_gainMapOffset = -1;
             }
         }
         if( m_gainMapOffset < 0 ) mclog( LogLevel::Warning, "JPEG: invalid gain map entry" );
-        else mclog( LogLevel::Info, "Gain map offset: %d", m_gainMapOffset );
-        fseek( *m_file, filePos, SEEK_SET );
+        else mclog( LogLevel::Info, "Gain map offset: %lld", (long long)m_gainMapOffset );
     }
 
     return true;

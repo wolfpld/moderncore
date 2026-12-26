@@ -899,7 +899,7 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
     cmsToneCurve* linear = nullptr;
     cmsHPROFILE profileIn = nullptr;
     cmsHPROFILE profileOut = nullptr;
-    cmsHTRANSFORM transform = nullptr;
+    std::unique_ptr<IccTransform> icc;
     try
     {
         ctx.png = png_create_read_struct( PNG_LIBPNG_VER_STRING, nullptr, &PngThrow, &PngWarn );
@@ -990,14 +990,10 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
             if( srcPrimaries != dstPrimaries || srcWhite != &white709 ) profileIn = cmsCreateRGBProfile( srcWhite, srcPrimaries, linear3 );
         }
 
-        if( profileIn )
-        {
-            transform = cmsCreateTransform( profileIn, TYPE_RGBA_FLT, profileOut, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
-            if( !transform ) mclog( LogLevel::Warning, "PNG HDR colour transform unavailable, left uncorrected" );
-        }
+        if( profileIn ) icc = std::make_unique<IccTransform>( profileIn, profileOut );
 
         const float inv = outDepth == 16 ? 1.f / 65535.f : 1.f / 255.f;
-        const auto processChunk = [width, rowBytes, inv, outDepth, transfer = m_cicpTransfer, transform]( const png_byte* src, half_float::half* dst, png_uint_32 rowN )
+        const auto processChunk = [width, rowBytes, inv, outDepth, transfer = m_cicpTransfer, iccPtr = icc.get()]( const png_byte* src, half_float::half* dst, png_uint_32 rowN )
         {
             auto scratch = std::unique_ptr<float[]>( new float[ PixelChannelCount( width, rowN ) ] );
             auto ptr = scratch.get();
@@ -1012,7 +1008,7 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
             }
             if( transfer == 16 ) LinearizePq( scratch.get(), PixelCount( width, rowN ), 1.0f / 203.f );
             else if( transfer == 18 ) LinearizeHlg( scratch.get(), PixelCount( width, rowN ) );
-            if( transform ) cmsDoTransform( transform, scratch.get(), scratch.get(), PixelCount( width, rowN ) );
+            if( iccPtr ) iccPtr->RunFloat( nullptr, scratch.get(), scratch.get(), PixelCount( width, rowN ) );
             HalfConv::FloatToHalf( scratch.get(), dst, PixelChannelCount( width, rowN ) );
         };
 
@@ -1090,7 +1086,7 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
             mclog( LogLevel::Warning, "PNG trailer error: %s", e.what() );
         }
 
-        if( transform ) { cmsDeleteTransform( transform ); transform = nullptr; }
+        icc.reset();
         if( profileIn ) { cmsCloseProfile( profileIn ); profileIn = nullptr; }
         cmsCloseProfile( profileOut );
         profileOut = nullptr;
@@ -1109,7 +1105,7 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
         mclog( LogLevel::Error, "PNG HDR decode failed: out of memory for %ux%u image", width, height );
     }
     if( m_td ) m_td->Sync();
-    if( transform ) cmsDeleteTransform( transform );
+    icc.reset();
     if( profileIn ) cmsCloseProfile( profileIn );
     if( profileOut ) cmsCloseProfile( profileOut );
     if( linear ) cmsFreeToneCurve( linear );

@@ -867,7 +867,32 @@ bool JpgLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
 {
     if( !m_cinfo && !Open() ) return false;
     if( m_orientation > 1 ) return false;
-    return ImageLoader::LoadChunksHdr( sink, colorspace );
+    if( !IsHdr() ) return false;
+
+    const uint32_t width = m_cinfo->image_width;
+    const uint32_t height = m_cinfo->image_height;
+
+    if( !sink.Begin( width, height, colorspace, m_orientation, true ) )
+    {
+        sink.Abort();
+        return false;
+    }
+    try
+    {
+        if( !LoadHdrCore( colorspace, nullptr, &sink ) )
+        {
+            sink.Abort();
+            return false;
+        }
+        sink.Finish();
+    }
+    catch( const std::bad_alloc& )
+    {
+        mclog( LogLevel::Error, "JPEG: out of memory during HDR chunk streaming" );
+        sink.Abort();
+        return false;
+    }
+    return true;
 }
 
 bool JpgLoader::LoadChunks( RowSink& sink )

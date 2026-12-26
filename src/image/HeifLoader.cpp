@@ -959,6 +959,11 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
                 cmsCloseProfile( m_profileIn );
                 m_profileIn = nullptr;
             }
+            else if( !hdr )
+            {
+                m_fast.emplace( m_profileIn, m_profileOut );
+                if( !m_fast->PrepareCoded( m_bpp ) ) m_fast.reset();
+            }
         }
     }
 

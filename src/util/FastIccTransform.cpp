@@ -364,6 +364,121 @@ void FastShaperRange( const uint8_t* in, float* out, size_t n, const float (*lut
     FastShaperScalar( in, out, n, lut, mat );
 #endif
 }
+
+void FastU8Scalar( uint8_t* data, size_t n, const float (*lut)[256], const float* mat, const uint8_t* encodeLut )
+{
+    const float scale = float( EncodeGrid - 1 );
+    for( size_t i = 0; i < n; i++ )
+    {
+        const float r = lut[0][data[0]];
+        const float g = lut[1][data[1]];
+        const float b = lut[2][data[2]];
+        float x, y, z;
+#if defined __SSE4_1__ && defined __FMA__
+        x = fmaf( mat[0], r, fmaf( mat[1], g, mat[2] * b ) );
+        y = fmaf( mat[3], r, fmaf( mat[4], g, mat[5] * b ) );
+        z = fmaf( mat[6], r, fmaf( mat[7], g, mat[8] * b ) );
+#else
+        x = mat[0] * r + mat[1] * g + mat[2] * b;
+        y = mat[3] * r + mat[4] * g + mat[5] * b;
+        z = mat[6] * r + mat[7] * g + mat[8] * b;
+#endif
+        x = std::min( std::max( x, 0.f ), 1.f );
+        y = std::min( std::max( y, 0.f ), 1.f );
+        z = std::min( std::max( z, 0.f ), 1.f );
+        const uint8_t alpha = data[3];
+        data[0] = encodeLut[0 * EncodeGrid + size_t( x * scale )];
+        data[1] = encodeLut[1 * EncodeGrid + size_t( y * scale )];
+        data[2] = encodeLut[2 * EncodeGrid + size_t( z * scale )];
+        data[3] = alpha;
+        data += 4;
+    }
+}
+
+void FastU8Range( uint8_t* data, size_t n, const float (*lut)[256], const float* mat, const uint8_t* encodeLut )
+{
+#ifdef __AVX512F__
+    {
+    const __m512 zero = _mm512_setzero_ps();
+    const __m512 one = _mm512_set1_ps( 1.f );
+    const __m512 scale = _mm512_set1_ps( float( EncodeGrid - 1 ) );
+    const __m512 m00 = _mm512_set1_ps( mat[0] ), m01 = _mm512_set1_ps( mat[1] ), m02 = _mm512_set1_ps( mat[2] );
+    const __m512 m10 = _mm512_set1_ps( mat[3] ), m11 = _mm512_set1_ps( mat[4] ), m12 = _mm512_set1_ps( mat[5] );
+    const __m512 m20 = _mm512_set1_ps( mat[6] ), m21 = _mm512_set1_ps( mat[7] ), m22 = _mm512_set1_ps( mat[8] );
+    const __m512i byteMask = _mm512_set1_epi32( 0xFF );
+    const __m512i alphaMask = _mm512_set1_epi32( 0xFF000000 );
+    while( n >= 16 )
+    {
+        const __m512i p = _mm512_loadu_si512( (const void*)data );
+        const __m512i ri = _mm512_and_si512( p, byteMask );
+        const __m512i gi = _mm512_and_si512( _mm512_srli_epi32( p, 8 ), byteMask );
+        const __m512i bi = _mm512_and_si512( _mm512_srli_epi32( p, 16 ), byteMask );
+        const __m512 r = _mm512_i32gather_ps( ri, lut[0], 4 );
+        const __m512 g = _mm512_i32gather_ps( gi, lut[1], 4 );
+        const __m512 b = _mm512_i32gather_ps( bi, lut[2], 4 );
+        __m512 x = _mm512_fmadd_ps( m00, r, _mm512_fmadd_ps( m01, g, _mm512_mul_ps( m02, b ) ) );
+        __m512 y = _mm512_fmadd_ps( m10, r, _mm512_fmadd_ps( m11, g, _mm512_mul_ps( m12, b ) ) );
+        __m512 z = _mm512_fmadd_ps( m20, r, _mm512_fmadd_ps( m21, g, _mm512_mul_ps( m22, b ) ) );
+        x = _mm512_min_ps( _mm512_max_ps( x, zero ), one );
+        y = _mm512_min_ps( _mm512_max_ps( y, zero ), one );
+        z = _mm512_min_ps( _mm512_max_ps( z, zero ), one );
+        const __m512i xi = _mm512_cvttps_epi32( _mm512_mul_ps( x, scale ) );
+        const __m512i yi = _mm512_cvttps_epi32( _mm512_mul_ps( y, scale ) );
+        const __m512i zi = _mm512_cvttps_epi32( _mm512_mul_ps( z, scale ) );
+        const __m512i er = _mm512_and_si512( _mm512_i32gather_epi32( xi, encodeLut, 1 ), byteMask );
+        const __m512i eg = _mm512_and_si512( _mm512_i32gather_epi32( yi, encodeLut + EncodeGrid, 1 ), byteMask );
+        const __m512i eb = _mm512_and_si512( _mm512_i32gather_epi32( zi, encodeLut + 2 * EncodeGrid, 1 ), byteMask );
+        __m512i out = _mm512_or_si512( er, _mm512_slli_epi32( eg, 8 ) );
+        out = _mm512_or_si512( out, _mm512_slli_epi32( eb, 16 ) );
+        out = _mm512_or_si512( out, _mm512_and_si512( p, alphaMask ) );
+        _mm512_storeu_si512( (void*)data, out );
+        data += 64;
+        n -= 16;
+    }
+    }
+#endif
+#if defined __AVX2__ && defined __FMA__
+    {
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 one = _mm256_set1_ps( 1.f );
+    const __m256 scale = _mm256_set1_ps( float( EncodeGrid - 1 ) );
+    const __m256 m00 = _mm256_set1_ps( mat[0] ), m01 = _mm256_set1_ps( mat[1] ), m02 = _mm256_set1_ps( mat[2] );
+    const __m256 m10 = _mm256_set1_ps( mat[3] ), m11 = _mm256_set1_ps( mat[4] ), m12 = _mm256_set1_ps( mat[5] );
+    const __m256 m20 = _mm256_set1_ps( mat[6] ), m21 = _mm256_set1_ps( mat[7] ), m22 = _mm256_set1_ps( mat[8] );
+    const __m256i byteMask = _mm256_set1_epi32( 0xFF );
+    const __m256i alphaMask = _mm256_set1_epi32( (int)0xFF000000 );
+    while( n >= 8 )
+    {
+        const __m256i p = _mm256_loadu_si256( (const __m256i*)data );
+        const __m256i ri = _mm256_and_si256( p, byteMask );
+        const __m256i gi = _mm256_and_si256( _mm256_srli_epi32( p, 8 ), byteMask );
+        const __m256i bi = _mm256_and_si256( _mm256_srli_epi32( p, 16 ), byteMask );
+        const __m256 r = _mm256_i32gather_ps( lut[0], ri, 4 );
+        const __m256 g = _mm256_i32gather_ps( lut[1], gi, 4 );
+        const __m256 b = _mm256_i32gather_ps( lut[2], bi, 4 );
+        __m256 x = _mm256_fmadd_ps( m00, r, _mm256_fmadd_ps( m01, g, _mm256_mul_ps( m02, b ) ) );
+        __m256 y = _mm256_fmadd_ps( m10, r, _mm256_fmadd_ps( m11, g, _mm256_mul_ps( m12, b ) ) );
+        __m256 z = _mm256_fmadd_ps( m20, r, _mm256_fmadd_ps( m21, g, _mm256_mul_ps( m22, b ) ) );
+        x = _mm256_min_ps( _mm256_max_ps( x, zero ), one );
+        y = _mm256_min_ps( _mm256_max_ps( y, zero ), one );
+        z = _mm256_min_ps( _mm256_max_ps( z, zero ), one );
+        const __m256i xi = _mm256_cvttps_epi32( _mm256_mul_ps( x, scale ) );
+        const __m256i yi = _mm256_cvttps_epi32( _mm256_mul_ps( y, scale ) );
+        const __m256i zi = _mm256_cvttps_epi32( _mm256_mul_ps( z, scale ) );
+        const __m256i er = _mm256_and_si256( _mm256_i32gather_epi32( (const int*)encodeLut, xi, 1 ), byteMask );
+        const __m256i eg = _mm256_and_si256( _mm256_i32gather_epi32( (const int*)( encodeLut + EncodeGrid ), yi, 1 ), byteMask );
+        const __m256i eb = _mm256_and_si256( _mm256_i32gather_epi32( (const int*)( encodeLut + 2 * EncodeGrid ), zi, 1 ), byteMask );
+        __m256i out = _mm256_or_si256( er, _mm256_slli_epi32( eg, 8 ) );
+        out = _mm256_or_si256( out, _mm256_slli_epi32( eb, 16 ) );
+        out = _mm256_or_si256( out, _mm256_and_si256( p, alphaMask ) );
+        _mm256_storeu_si256( (__m256i*)data, out );
+        data += 32;
+        n -= 8;
+    }
+    }
+#endif
+    FastU8Scalar( data, n, lut, mat, encodeLut );
+}
 }
 
 FastIccTransform::FastIccTransform( cmsHPROFILE profileIn, cmsHPROFILE profileOut )
@@ -516,6 +631,42 @@ bool FastIccTransform::RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels 
     return true;
 }
 
+bool FastIccTransform::BuildEncodeLut()
+{
+    if( m_encodeLutBuilt ) return true;
+    if( !m_encodeValid ) return false;
+
+    m_encodeLut.resize( 3 * EncodeGrid + 4 );
+    for( size_t c = 0; c < 3; c++ )
+    {
+        float bounds[256];
+        for( size_t v = 0; v < 256; v++ )
+        {
+            auto coded = v / 255.f;
+            bounds[v] = m_outTrc[c] ?
+                static_cast<float>( cmsEvalToneCurveFloat( m_outTrc[c], coded ) ) : coded;
+            bounds[v] = std::min( std::max( bounds[v], 0.f ), 1.f );
+        }
+        auto dst = m_encodeLut.data() + c * EncodeGrid;
+        size_t v = 0;
+        for( size_t j = 0; j < EncodeGrid; j++ )
+        {
+            const float x = j / float( EncodeGrid - 1 );
+            const size_t prev = v;
+            while( v + 1 < 256 && x > 0.5f * ( bounds[v] + bounds[v+1] ) ) v++;
+            // An output band narrower than one grid cell ( pure-gamma TRCs squeeze the darkest codes
+            // below cell width ) makes the walk jump past that code and the LUT would never emit it,
+            // crushing deep shadows. Refuse the coded path instead; the caller falls back to lcms
+            if( v > prev + 1 ) return false;
+            dst[j] = static_cast<uint8_t>( v );
+        }
+        if( v < 255 ) return false; // top band likewise unreachable at this resolution
+    }
+
+    m_encodeLutBuilt = true;
+    return true;
+}
+
 bool FastIccTransform::PrepareCoded( int bits )
 {
     m_ready = false;
@@ -542,32 +693,7 @@ bool FastIccTransform::PrepareCoded( int bits )
         row[grid] = row[grid - 1];
     }
 
-    m_encodeLut.resize( 3 * EncodeGrid );
-    for( size_t c = 0; c < 3; c++ )
-    {
-        float bounds[256];
-        for( size_t v = 0; v < 256; v++ )
-        {
-            auto coded = v / 255.f;
-            bounds[v] = m_outTrc[c] ?
-                static_cast<float>( cmsEvalToneCurveFloat( m_outTrc[c], coded ) ) : coded;
-            bounds[v] = std::min( std::max( bounds[v], 0.f ), 1.f );
-        }
-        auto dst = m_encodeLut.data() + c * EncodeGrid;
-        size_t v = 0;
-        for( size_t j = 0; j < EncodeGrid; j++ )
-        {
-            const float x = j / float( EncodeGrid - 1 );
-            const size_t prev = v;
-            while( v + 1 < 256 && x > 0.5f * ( bounds[v] + bounds[v+1] ) ) v++;
-            // An output band narrower than one grid cell ( pure-gamma TRCs squeeze the darkest codes
-            // below cell width ) makes the walk jump past that code and the LUT would never emit it,
-            // crushing deep shadows. Refuse the coded path instead; the caller falls back to lcms
-            if( v > prev + 1 ) return false;
-            dst[j] = static_cast<uint8_t>( v );
-        }
-        if( v < 255 ) return false; // top band likewise unreachable at this resolution
-    }
+    if( !BuildEncodeLut() ) return false;
 
     m_codedBits = bits;
     m_ready = true;
@@ -631,6 +757,39 @@ bool FastIccTransform::RunCodedToU8( TaskDispatch* td, const float* input, uint8
             } );
             input += chunk * 4;
             output += chunk * 4;
+            size -= chunk;
+        }
+        td->Sync();
+    }
+    return true;
+}
+
+bool FastIccTransform::PrepareU8()
+{
+    m_u8Ready = false;
+    if( !BuildEncodeLut() ) return false;
+    m_u8Ready = true;
+    return true;
+}
+
+bool FastIccTransform::RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const
+{
+    if( !m_u8Ready ) return false;
+
+    if( !td )
+    {
+        FastU8Range( data, pixels, m_lut, m_mat, m_encodeLut.data() );
+    }
+    else
+    {
+        auto size = pixels;
+        while( size > 0 )
+        {
+            auto chunk = std::min<size_t>( size, 256 * 1024 );
+            td->Queue( [this, data, chunk] {
+                FastU8Range( data, chunk, m_lut, m_mat, m_encodeLut.data() );
+            } );
+            data += chunk * 4;
             size -= chunk;
         }
         td->Sync();

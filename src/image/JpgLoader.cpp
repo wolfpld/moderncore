@@ -284,7 +284,6 @@ std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
     auto bmp = LoadNoColorspace();
     if( !bmp ) return nullptr;
 
-    cmsHTRANSFORM transform = nullptr;
     cmsHPROFILE profileIn = nullptr;
     auto profileOut = cmsCreate_sRGBProfile();
     if( m_iccData )
@@ -297,11 +296,22 @@ std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
         Unembed( CmykIcm );
         profileIn = cmsOpenProfileFromMem( CmykIcm->data(), CmykIcm->size() );
     }
-    if( profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, m_cmyk ? 0 : cmsFLAGS_COPY_ALPHA );
-    if( transform )
+
+    const auto px = PixelCount( bmp->Width(), bmp->Height() );
+    bool transformed = false;
+    if( profileIn && profileOut && !m_cmyk )
     {
-        CmsTransform( m_td, transform, bmp->Data(), bmp->Data(), PixelCount( bmp->Width(), bmp->Height() ) );
-        cmsDeleteTransform( transform );
+        FastIccTransform fast( profileIn, profileOut );
+        if( fast.PrepareU8() && fast.RunU8( m_td, bmp->Data(), px ) ) transformed = true;
+    }
+    if( !transformed && profileIn )
+    {
+        auto transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, m_cmyk ? 0 : cmsFLAGS_COPY_ALPHA );
+        if( transform )
+        {
+            CmsTransform( m_td, transform, bmp->Data(), bmp->Data(), px );
+            cmsDeleteTransform( transform );
+        }
     }
     if( profileIn ) cmsCloseProfile( profileIn );
     cmsCloseProfile( profileOut );
@@ -945,6 +955,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     static const bool extensions = HasColorspaceExtensions();
 
     cmsHTRANSFORM volatile transform = nullptr;
+    FastIccTransform* volatile fast = nullptr;
     cmsHPROFILE volatile profileIn = nullptr;
     cmsHPROFILE volatile profileOut = nullptr;
     const uint32_t iw = m_cinfo->image_width, ih = m_cinfo->image_height;
@@ -973,6 +984,11 @@ bool JpgLoader::LoadChunks( RowSink& sink )
         {
             m_cinfo->err->output_message( (j_common_ptr)m_cinfo );
             jpeg_abort( (j_common_ptr)m_cinfo );
+            if( fast )
+            {
+                FastIccTransform* f = fast;
+                delete f;
+            }
             if( transform ) cmsDeleteTransform( transform );
             if( profileIn ) cmsCloseProfile( profileIn );
             if( profileOut ) cmsCloseProfile( profileOut );
@@ -1005,12 +1021,18 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                 Unembed( CmykIcm );
                 profileIn = cmsOpenProfileFromMem( CmykIcm->data(), CmykIcm->size() );
             }
-            if( profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, m_cmyk ? 0 : cmsFLAGS_COPY_ALPHA );
+            if( profileIn && profileOut && !m_cmyk )
+            {
+                auto f = std::make_unique<FastIccTransform>( profileIn, profileOut );
+                if( f->PrepareU8() ) fast = f.release();
+            }
+            if( !fast && profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, m_cmyk ? 0 : cmsFLAGS_COPY_ALPHA );
 
             const auto comps = m_cinfo->output_components;
 
             auto emitChunk = [&]( uint32_t n ) {
-                if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
+                if( fast ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
+                else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
                 if( m_cmyk )
                 {
                     for( uint32_t i = 3; i < (size_t)width * n * 4; i += 4 ) chunkBuf[i] = 0xFF;
@@ -1072,6 +1094,12 @@ bool JpgLoader::LoadChunks( RowSink& sink )
 
             jpeg_finish_decompress( m_cinfo );
 
+            if( fast )
+            {
+                FastIccTransform* f = fast;
+                fast = nullptr;
+                delete f;
+            }
             if( transform )
             {
                 cmsDeleteTransform( transform );
@@ -1101,6 +1129,11 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     {
         mclog( LogLevel::Error, "JPEG: out of memory during chunk streaming" );
         if( m_td ) m_td->Sync();
+        if( fast )
+        {
+            FastIccTransform* f = fast;
+            delete f;
+        }
         if( transform ) cmsDeleteTransform( transform );
         if( profileIn ) cmsCloseProfile( profileIn );
         if( profileOut ) cmsCloseProfile( profileOut );

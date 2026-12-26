@@ -25,16 +25,23 @@ public:
     bool PrepareCoded( int bits );
     bool RunCodedToU8( TaskDispatch* td, const float* input, uint8_t* output, size_t pixels ) const;
 
+    bool PrepareU8();
+    bool RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const;
+
     explicit operator bool() const { return m_valid; }
     bool SupportsFloat() const { return m_valid && m_linear; }
 
 private:
+    bool BuildEncodeLut();
+
     float m_lut[3][256];
     float m_mat[9];
     bool m_valid = false;
     bool m_linear = false;
     bool m_encodeValid = false;
     bool m_ready = false;
+    bool m_u8Ready = false;
+    bool m_encodeLutBuilt = false;
     cmsToneCurve* m_inTrc[3] = {};
     cmsToneCurve* m_outTrc[3] = {};
     std::vector<float> m_codedLut;

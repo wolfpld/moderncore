@@ -185,7 +185,7 @@ std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
         Unembed( CmykIcm );
         profileIn = cmsOpenProfileFromMem( CmykIcm->data(), CmykIcm->size() );
     }
-    if( profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
+    if( profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, m_cmyk ? 0 : cmsFLAGS_COPY_ALPHA );
     if( transform )
     {
         CmsTransform( m_td, transform, bmp->Data(), bmp->Data(), PixelCount( bmp->Width(), bmp->Height() ) );
@@ -194,7 +194,7 @@ std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
     if( profileIn ) cmsCloseProfile( profileIn );
     cmsCloseProfile( profileOut );
 
-    bmp->SetAlpha( 0xFF );
+    if( m_cmyk ) bmp->SetAlpha( 0xFF );
     return bmp;
 }
 
@@ -870,13 +870,16 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                 Unembed( CmykIcm );
                 profileIn = cmsOpenProfileFromMem( CmykIcm->data(), CmykIcm->size() );
             }
-            if( profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
+            if( profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, m_cmyk ? 0 : cmsFLAGS_COPY_ALPHA );
 
             const auto comps = m_cinfo->output_components;
 
             auto emitChunk = [&]( uint32_t n ) {
                 if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
-                for( uint32_t i = 3; i < (size_t)width * n * 4; i += 4 ) chunkBuf[i] = 0xFF;
+                if( m_cmyk )
+                {
+                    for( uint32_t i = 3; i < (size_t)width * n * 4; i += 4 ) chunkBuf[i] = 0xFF;
+                }
                 sink.Push( chunkBuf.data(), n );
             };
 

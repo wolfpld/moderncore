@@ -7,6 +7,7 @@
 #include <png.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
 #include <tiffio.h>
 #include <vector>
 
@@ -198,6 +199,174 @@ void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, u
     return icc;
 }
 
+void WriteJpegGray( const char* path, const std::vector<uint8_t>& gray, uint32_t w, uint32_t h )
+{
+    auto* f = fopen( path, "wb" );
+    REQUIRE( f );
+    jpeg_compress_struct cmi {};
+    jpeg_error_mgr jerr;
+    cmi.err = jpeg_std_error( &jerr );
+    jpeg_create_compress( &cmi );
+    jpeg_stdio_dest( &cmi, f );
+    cmi.image_width = w;
+    cmi.image_height = h;
+    cmi.input_components = 1;
+    cmi.in_color_space = JCS_GRAYSCALE;
+    jpeg_set_defaults( &cmi );
+    jpeg_set_quality( &cmi, 95, TRUE );
+    jpeg_start_compress( &cmi, TRUE );
+    while( cmi.next_scanline < h )
+    {
+        JSAMPLE* row = (JSAMPLE*)&gray[(size_t)cmi.next_scanline * w];
+        jpeg_write_scanlines( &cmi, &row, 1 );
+    }
+    jpeg_finish_compress( &cmi );
+    jpeg_destroy_compress( &cmi );
+    fclose( f );
+}
+
+[[nodiscard]] std::vector<uint8_t> ReadFileBytes( const char* path )
+{
+    FILE* f = fopen( path, "rb" );
+    REQUIRE( f );
+    fseek( f, 0, SEEK_END );
+    const long size = ftell( f );
+    REQUIRE( size >= 0 );
+    fseek( f, 0, SEEK_SET );
+    std::vector<uint8_t> bytes( (size_t)size );
+    REQUIRE( fread( bytes.data(), 1, bytes.size(), f ) == bytes.size() );
+    fclose( f );
+    return bytes;
+}
+
+void PutBe16( std::vector<uint8_t>& v, size_t off, uint16_t x )
+{
+    v[off] = (uint8_t)( x >> 8 );
+    v[off + 1] = (uint8_t)x;
+}
+
+void PutBe32( std::vector<uint8_t>& v, size_t off, uint32_t x )
+{
+    v[off] = (uint8_t)( x >> 24 );
+    v[off + 1] = (uint8_t)( x >> 16 );
+    v[off + 2] = (uint8_t)( x >> 8 );
+    v[off + 3] = (uint8_t)x;
+}
+
+void AppendBe32( std::vector<uint8_t>& v, uint32_t x )
+{
+    v.push_back( (uint8_t)( x >> 24 ) );
+    v.push_back( (uint8_t)( x >> 16 ) );
+    v.push_back( (uint8_t)( x >> 8 ) );
+    v.push_back( (uint8_t)x );
+}
+
+[[nodiscard]] std::vector<uint8_t> IsoGainMapPayload( int channels, bool alternate )
+{
+    static const char urn[] = "urn:iso:std:iso:ts:21496:-1";
+    std::vector<uint8_t> payload;
+    for( size_t i = 0; i < 28; i++ ) payload.push_back( i < sizeof( urn ) - 1 ? (uint8_t)urn[i] : 0 );
+    AppendBe32( payload, 0 );  // version
+    uint8_t flags = 0x40;
+    if( channels == 3 ) flags |= 0x80;
+    if( alternate ) flags &= ~0x40;
+    payload.push_back( flags );
+    AppendBe32( payload, 1 );
+    AppendBe32( payload, 1 );
+    AppendBe32( payload, 1 );
+    AppendBe32( payload, 1 );
+    for( int c = 0; c < channels; c++ )
+    {
+        const int32_t minN = c == 0 ? -1 : c == 1 ? 0 : 1;
+        const int32_t maxN = c == 0 ? 2 : c == 1 ? 3 : 4;
+        AppendBe32( payload, (uint32_t)minN );
+        AppendBe32( payload, 4 );
+        AppendBe32( payload, (uint32_t)maxN );
+        AppendBe32( payload, 1 );
+        AppendBe32( payload, 1 );
+        AppendBe32( payload, 1 );
+        AppendBe32( payload, 1 );
+        AppendBe32( payload, 64 );
+        AppendBe32( payload, 1 );
+        AppendBe32( payload, 64 );
+    }
+    return payload;
+}
+
+void AppendJpegMarker( std::vector<uint8_t>& out, uint8_t marker, const std::vector<uint8_t>& payload )
+{
+    const uint16_t len = (uint16_t)( payload.size() + 2 );
+    out.push_back( 0xFF );
+    out.push_back( marker );
+    out.push_back( (uint8_t)( len >> 8 ) );
+    out.push_back( (uint8_t)len );
+    out.insert( out.end(), payload.begin(), payload.end() );
+}
+
+[[nodiscard]] std::vector<uint8_t> MpfGainMapMarker( uint32_t relOffset, uint32_t gainMapSize )
+{
+    std::vector<uint8_t> tiff( 70, 0 );
+    tiff[0] = 'M';
+    tiff[1] = 'M';
+    PutBe16( tiff, 2, 42 );
+    PutBe32( tiff, 4, 8 );
+    PutBe16( tiff, 8, 2 );
+    PutBe16( tiff, 10, 0xB001 );
+    PutBe16( tiff, 12, 4 );
+    PutBe32( tiff, 14, 1 );
+    PutBe32( tiff, 18, 2 );
+    PutBe16( tiff, 22, 0xB002 );
+    PutBe16( tiff, 24, 7 );
+    PutBe32( tiff, 26, 2 );
+    PutBe32( tiff, 30, 38 );
+    PutBe32( tiff, 34, 0 );
+    PutBe32( tiff, 38, 0 );
+    PutBe32( tiff, 42, 0 );
+    PutBe32( tiff, 46, 0 );
+    PutBe32( tiff, 50, 0 );
+    PutBe32( tiff, 54, 0 );
+    PutBe32( tiff, 58, gainMapSize );
+    PutBe32( tiff, 62, relOffset );
+    PutBe32( tiff, 66, 0 );
+    std::vector<uint8_t> payload = { 'M', 'P', 'F', 0 };
+    payload.insert( payload.end(), tiff.begin(), tiff.end() );
+    return payload;
+}
+
+void WriteIsoGainMapJpeg( const char* path, const std::vector<uint8_t>& baseRgb, uint32_t bw, uint32_t bh, bool subsample,
+                          const std::vector<uint8_t>& gain, uint32_t gmW, uint32_t gmH, int gmChannels,
+                          bool alternate, const std::vector<uint8_t>* gainIcc )
+{
+    const std::string baseFile = std::string( path ) + ".base";
+    const std::string gainFile = std::string( path ) + ".gm";
+    WriteJpeg( baseFile.c_str(), baseRgb, bw, bh, subsample );
+    if( gmChannels == 1 ) WriteJpegGray( gainFile.c_str(), gain, gmW, gmH );
+    else WriteJpeg( gainFile.c_str(), gain, gmW, gmH, false, false, gainIcc );
+    const auto baseBytes = ReadFileBytes( baseFile.c_str() );
+    const auto gainBytes = ReadFileBytes( gainFile.c_str() );
+    const auto isoPayload = IsoGainMapPayload( gmChannels, alternate );
+    std::vector<uint8_t> isoMarker;
+    AppendJpegMarker( isoMarker, 0xE2, isoPayload );
+    std::vector<uint8_t> gainOut( gainBytes.begin(), gainBytes.begin() + 2 );
+    AppendJpegMarker( gainOut, 0xE2, isoPayload );
+    gainOut.insert( gainOut.end(), gainBytes.begin() + 2, gainBytes.end() );
+    const uint32_t relOffset = (uint32_t)( baseBytes.size() + 78 - 10 );
+    const auto mpfPayload = MpfGainMapMarker( relOffset, (uint32_t)gainOut.size() );
+    std::vector<uint8_t> mpfMarker;
+    AppendJpegMarker( mpfMarker, 0xE2, mpfPayload );
+    std::vector<uint8_t> out( baseBytes.begin(), baseBytes.begin() + 2 );
+    AppendJpegMarker( out, 0xE2, isoPayload );
+    out.insert( out.end(), mpfMarker.begin(), mpfMarker.end() );
+    out.insert( out.end(), baseBytes.begin() + 2, baseBytes.end() );
+    out.insert( out.end(), gainOut.begin(), gainOut.end() );
+    auto* f = fopen( path, "wb" );
+    REQUIRE( f );
+    REQUIRE( fwrite( out.data(), 1, out.size(), f ) == out.size() );
+    fclose( f );
+    remove( baseFile.c_str() );
+    remove( gainFile.c_str() );
+}
+
 void WriteTiff( const char* path, const std::vector<uint8_t>& px, uint32_t w, uint32_t h, bool tiled, int spp = 3, bool miniswhite = false )
 {
     auto* t = TIFFOpen( path, "w" );
@@ -334,6 +503,28 @@ TEST_CASE( "RowSink chunkBuf contract across streaming loaders", "[rowsink][cont
         CHECK( sink.m_counts[0] == 512 );
         CHECK( sink.m_counts[1] == 88 );
         CHECK( Sum( sink.m_counts ) == h );
+    }
+    SECTION( "JPEG ICC HDR streams chunks at chunkBuf capacity" )
+    {
+        const uint32_t w = 512, h = 5000;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto icc = SaveSrgbProfile();
+        const auto path = tmp.filePath( "hdr.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true, false, &icc );
+        TaskDispatch td( 3, "tjhdr" );
+        auto loader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        REQUIRE( loader->IsHdr() );
+        RecordingSink sink( true );
+        REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+        CHECK( sink.m_counts.size() == 2 );
+        CHECK( sink.m_counts[0] == 4096 );
+        CHECK( sink.m_counts[1] == 904 );
+        CHECK( Sum( sink.m_counts ) == h );
+        CHECK( sink.m_colorspace == Colorspace::BT2020 );
+        CHECK( sink.m_orientation == 0 );
     }
     SECTION( "EXR streams chunks" )
     {
@@ -867,6 +1058,107 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
         bool progOpaque = true;
         for( size_t i = 3; i < progSink.m_pixels.size(); i += 4 ) progOpaque &= progSink.m_pixels[i] == 0xFF;
         CHECK( progOpaque );
+    }
+    SECTION( "JPEG ICC HDR chunks equal whole-frame LoadHdr" )
+    {
+        const uint32_t w = 512, h = 5000;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto icc = SaveSrgbProfile();
+        const auto path = tmp.filePath( "icc_hdr.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true, false, &icc );
+        TaskDispatch td( 3, "tjhdrp" );
+        auto loader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        REQUIRE( loader->IsHdr() );
+        RecordingSink sink( true );
+        REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+        CHECK( sink.m_counts.size() == 2 );
+        CHECK( sink.m_counts[0] == 4096 );
+        CHECK( sink.m_counts[1] == 904 );
+        auto fullLoader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+        REQUIRE( fullLoader );
+        auto full = fullLoader->LoadHdr( Colorspace::BT2020 );
+        REQUIRE( full );
+        CHECK( full->Width() == w );
+        CHECK( full->Height() == h );
+        CHECK( full->GetColorspace() == Colorspace::BT2020 );
+        CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(), (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
+        bool opaque = true;
+        for( size_t p = 0; p < (size_t)w * h; p++ )
+        {
+            uint16_t alpha = 0;
+            memcpy( &alpha, sink.m_pixels.data() + p * 8 + 6, 2 );
+            opaque &= alpha == 0x3C00;
+        }
+        CHECK( opaque );
+
+        const uint32_t pw = 512, ph = 384;
+        const auto ppx = MakeRgba( pw, ph );
+        std::vector<uint8_t> prgb( (size_t)pw * ph * 3 );
+        for( size_t i = 0; i < (size_t)pw * ph; i++ ) for( int c = 0; c < 3; c++ ) prgb[i * 3 + c] = ppx[i * 4 + c];
+        const auto progPath = tmp.filePath( "icc_hdr_prog.jpg" );
+        WriteJpeg( progPath.c_str(), prgb, pw, ph, true, true, &icc );
+        auto progLoader = GetImageLoader( progPath.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+        REQUIRE( progLoader );
+        REQUIRE( progLoader->IsHdr() );
+        RecordingSink progSink( true );
+        REQUIRE( progLoader->LoadChunksHdr( progSink, Colorspace::BT2020 ) );
+        CHECK( progSink.m_counts.size() == 1 );
+        auto progFullLoader = GetImageLoader( progPath.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+        REQUIRE( progFullLoader );
+        auto progFull = progFullLoader->LoadHdr( Colorspace::BT2020 );
+        REQUIRE( progFull );
+        CHECK( progSink.m_pixels == std::vector<uint8_t>( (const uint8_t*)progFull->Data(), (const uint8_t*)progFull->Data() + progSink.m_pixels.size() ) );
+    }
+    SECTION( "ISO gain-map JPEG chunks equal whole-frame LoadHdr" )
+    {
+        const uint32_t bw = 512, bh = 5000, gmW = 256, gmH = 2500;
+        const auto px = MakeRgba( bw, bh );
+        std::vector<uint8_t> rgb( (size_t)bw * bh * 3 );
+        for( size_t i = 0; i < (size_t)bw * bh; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        std::vector<uint8_t> gray( (size_t)gmW * gmH );
+        for( uint32_t y = 0; y < gmH; y++ )
+        {
+            for( uint32_t x = 0; x < gmW; x++ ) gray[(size_t)y * gmW + x] = (uint8_t)( ( x * 7 + y * 13 + ( x ^ y ) ) & 0xFF );
+        }
+        std::vector<uint8_t> rgbGm( (size_t)gmW * gmH * 3 );
+        for( uint32_t y = 0; y < gmH; y++ )
+        {
+            for( uint32_t x = 0; x < gmW; x++ )
+            {
+                for( int c = 0; c < 3; c++ ) rgbGm[((size_t)y * gmW + x) * 3 + c] = (uint8_t)( ( x * 9 + y * 17 + c * 61 ) & 0xFF );
+            }
+        }
+        const auto icc = SaveSrgbProfile();
+        const auto grayPath = tmp.filePath( "gm_gray.jpg" );
+        const auto rgbPath = tmp.filePath( "gm_rgbal.jpg" );
+        WriteIsoGainMapJpeg( grayPath.c_str(), rgb, bw, bh, true, gray, gmW, gmH, 1, false, nullptr );
+        WriteIsoGainMapJpeg( rgbPath.c_str(), rgb, bw, bh, true, rgbGm, gmW, gmH, 3, true, &icc );
+        TaskDispatch td( 3, "tjgm" );
+        for( int kind = 0; kind < 2; kind++ )
+        {
+            const char* path = kind == 0 ? grayPath.c_str() : rgbPath.c_str();
+            const uint32_t crc = kind == 0 ? 0x693010bfu : 0x4edbaa04u;
+            auto loader = GetImageLoader( path, ToneMap::Operator::PbrNeutral, &td );
+            REQUIRE( loader );
+            REQUIRE( loader->IsHdr() );
+            RecordingSink sink( true );
+            REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+            CHECK( sink.m_counts.size() == 2 );
+            CHECK( sink.m_counts[0] == 4096 );
+            CHECK( sink.m_counts[1] == 904 );
+            CHECK( Sum( sink.m_counts ) == bh );
+            CHECK( Crc32( sink.m_pixels ) == crc );
+            auto fullLoader = GetImageLoader( path, ToneMap::Operator::PbrNeutral, nullptr );
+            REQUIRE( fullLoader );
+            auto full = fullLoader->LoadHdr( Colorspace::BT2020 );
+            REQUIRE( full );
+            CHECK( full->Width() == bw );
+            CHECK( full->Height() == bh );
+            CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(), (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
+        }
     }
     SECTION( "EXR fast-path chunks equal raw scanline read" )
     {

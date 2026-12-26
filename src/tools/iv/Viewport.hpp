@@ -33,7 +33,7 @@ public:
     Viewport( WaylandDisplay& display, VlkInstance& vkInstance, int gpu, bool hdr );
     ~Viewport();
 
-    void LoadImage( const char* path, bool scanDirectory );
+    void LoadImage( const char* path, bool scanDirectory, bool preserveView = false );
     void LoadImage( int fd, const char* origin, int dndFd = 0 );
 
     void LoadImage( const std::vector<std::string>& paths );
@@ -131,6 +131,7 @@ private:
 
     bool m_updateTitle = false;
     std::string m_origin;
+    std::string m_displayedOrigin;
     std::string m_loadOrigin;
     float m_viewScale;
 

@@ -183,12 +183,12 @@ Viewport::~Viewport()
     if( m_nfdInit ) NFD_Quit();
 }
 
-void Viewport::LoadImage( const char* path, bool scanDirectory )
+void Viewport::LoadImage( const char* path, bool scanDirectory, bool preserveView )
 {
     ZoneScoped;
     std::lock_guard lock( m_lock );
     StopAnimationTimer();
-    const auto id = m_provider->LoadImage( path, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, {}, m_view->ChunkSinkFactory() );
+    const auto id = m_provider->LoadImage( path, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, { .preserveView = preserveView }, m_view->ChunkSinkFactory() );
     ZoneTextF( "id %ld", id );
 
     const auto oldJob = m_currentJob;
@@ -761,8 +761,25 @@ void Viewport::KeyDown( uint32_t key, int mods )
     {
         if( m_window->HdrCapable() )
         {
-            m_hdr = !m_hdr;
-            if( !m_fileList.empty() ) LoadImage( m_fileList[m_fileIndex].c_str(), false );
+            bool hasBitmap;
+            {
+                std::lock_guard viewLock( *m_view );
+                hasBitmap = m_view->HasBitmap();
+            }
+
+            std::string path;
+            bool preserveView = false;
+            {
+                std::lock_guard lock( m_lock );
+                m_hdr = !m_hdr;
+                if( !m_fileList.empty() )
+                {
+                    path = m_fileList[m_fileIndex];
+                    preserveView = hasBitmap && m_displayedOrigin == path;
+                }
+            }
+
+            if( !path.empty() ) LoadImage( path.c_str(), false, preserveView );
             m_updateTitle = true;
             WantRender();
         }
@@ -1307,16 +1324,25 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
 
     if( result == ImageProvider::Result::Success )
     {
+        bool preserveView;
         {
             std::lock_guard lock( m_lock );
             StopAnimationTimer();
+            preserveView = data.flags.preserveView && data.origin == m_displayedOrigin;
         }
+
+        bool hasBitmap;
+        {
+            std::lock_guard viewLock( *m_view );
+            hasBitmap = m_view->HasBitmap();
+        }
+        const bool newBitmap = !preserveView || !hasBitmap;
 
         uint32_t width, height;
 
         if( data.chunked )
         {
-            m_view->SetChunked( data.chunked, data.chunkedFences, data.chunkedWidth, data.chunkedHeight );
+            m_view->SetChunked( data.chunked, data.chunkedFences, data.chunkedWidth, data.chunkedHeight, newBitmap );
             width = data.chunkedWidth;
             height = data.chunkedHeight;
             m_window->EnableHdr( data.chunked->Format() == HdrFormat );
@@ -1327,7 +1353,7 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
             width = frame.bmp->Width();
             height = frame.bmp->Height();
 
-            if( m_view->SetAnimation( data.anim, *m_td ) )
+            if( m_view->SetAnimation( data.anim, *m_td, newBitmap ) )
             {
                 std::lock_guard viewLock( *m_view );
                 animationDelayMs = m_view->AnimationDelayMs();
@@ -1335,7 +1361,7 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
             }
             else
             {
-                m_view->SetBitmap( frame.bmp, *m_td, true );
+                m_view->SetBitmap( frame.bmp, *m_td, newBitmap );
                 animationStarted = false;
             }
             m_window->EnableHdr( false );
@@ -1343,7 +1369,7 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
         else if( data.bitmap )
         {
             // must not lock m_view here
-            m_view->SetBitmap( data.bitmap, *m_td, true );
+            m_view->SetBitmap( data.bitmap, *m_td, newBitmap );
             width = data.bitmap->Width();
             height = data.bitmap->Height();
             m_window->EnableHdr( false );
@@ -1351,13 +1377,14 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
         else
         {
             // must not lock m_view here
-            m_view->SetBitmap( data.bitmapHdr, *m_td, true );
+            m_view->SetBitmap( data.bitmapHdr, *m_td, newBitmap );
             width = data.bitmapHdr->Width();
             height = data.bitmapHdr->Height();
             m_window->EnableHdr( true );
         }
 
         m_lock.lock();
+        m_displayedOrigin = data.origin;
         if( data.origin.empty() )
         {
             m_origin.clear();

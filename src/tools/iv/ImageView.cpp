@@ -456,7 +456,7 @@ std::shared_ptr<ImageView::AnimationState> ImageView::BuildAnimation( const Bitm
     return animation;
 }
 
-std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td )
+std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td, bool newBitmap )
 {
     if( !anim || anim->FrameCount() < 2 ) return {};
 
@@ -488,9 +488,17 @@ std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim>
     Cleanup();
 
     m_anim = std::move( animation );
-    m_bitmapExtent = { width, height };
     m_imageInfo.imageView = *m_anim->frames[0].texture;
-    FitToExtent( m_extent );
+    if( newBitmap )
+    {
+        m_bitmapExtent = { width, height };
+        FitToExtent( m_extent );
+    }
+    else
+    {
+        CheckPanic( m_bitmapExtent.width == width && m_bitmapExtent.height == height, "Bitmap size changed, but newBitmap is false" );
+        UpdateVertexBuffer();
+    }
     return m_anim->frames[0].texture;
 }
 
@@ -562,11 +570,11 @@ uint32_t ImageView::AnimationDelayMs() const
     return std::max<uint32_t>( 1, uint32_t( ( uint64_t( delayUs ) + 999 ) / 1000 ) );
 }
 
-std::shared_ptr<ImageModel> ImageView::SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height )
+std::shared_ptr<ImageModel> ImageView::SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height, bool newBitmap )
 {
     m_selection.AbortDrag();
     for( auto& fence : fences ) fence->Wait();
-    SetTexture( std::move( texture ), width, height, true );
+    SetTexture( std::move( texture ), width, height, newBitmap );
     return GetImage();
 }
 

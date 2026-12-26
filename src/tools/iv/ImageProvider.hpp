@@ -33,6 +33,7 @@ public:
     struct Flags
     {
         int dndFd;
+        bool preserveView;
     };
 
     struct ReturnData

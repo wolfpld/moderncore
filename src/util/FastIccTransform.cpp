@@ -619,7 +619,7 @@ bool FastIccTransform::RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels 
         auto size = pixels;
         while( size > 0 )
         {
-            auto chunk = std::min<size_t>( size, 256 * 1024 );
+            auto chunk = std::min<size_t>( size, 32 * 1024 );
             td->Queue( [this, data, chunk] {
                 HalfRange( data, chunk, m_mat );
             } );
@@ -785,7 +785,7 @@ bool FastIccTransform::RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) c
         auto size = pixels;
         while( size > 0 )
         {
-            auto chunk = std::min<size_t>( size, 256 * 1024 );
+            auto chunk = std::min<size_t>( size, 32 * 1024 );
             td->Queue( [this, data, chunk] {
                 FastU8Range( data, chunk, m_lut, m_mat, m_encodeLut.data() );
             } );

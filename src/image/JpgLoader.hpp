@@ -10,6 +10,7 @@
 class Bitmap;
 class FileWrapper;
 class TaskDispatch;
+struct Channel;
 struct jpeg_decompress_struct;
 
 class JpgLoader : public ImageLoader
@@ -37,6 +38,8 @@ private:
     std::unique_ptr<pugi::xml_document> LoadXmp( jpeg_decompress_struct* cinfo );
     [[nodiscard]] std::unique_ptr<Bitmap> LoadNoColorspace();
     [[nodiscard]] std::unique_ptr<Bitmap> DecodeSdrFull();
+    [[nodiscard]] std::unique_ptr<float[]> PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray );
+    bool LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSink* sink );
 
     bool m_valid;
     std::shared_ptr<FileWrapper> m_file;

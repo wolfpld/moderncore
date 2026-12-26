@@ -103,6 +103,111 @@ bool HasColorspaceExtensions()
     return false;
 #endif
 }
+
+struct CmsProfileHandle
+{
+    explicit CmsProfileHandle( cmsHPROFILE h = nullptr ) : handle( h ) {}
+    ~CmsProfileHandle() { if( handle ) cmsCloseProfile( handle ); }
+    CmsProfileHandle( const CmsProfileHandle& ) = delete;
+    CmsProfileHandle& operator=( const CmsProfileHandle& ) = delete;
+
+    [[nodiscard]] cmsHPROFILE get() const { return handle; }
+    explicit operator bool() const { return handle != nullptr; }
+    void reset( cmsHPROFILE h = nullptr ) { if( handle ) cmsCloseProfile( handle ); handle = h; }
+
+    cmsHPROFILE handle;
+};
+
+struct CmsTransformHandle
+{
+    explicit CmsTransformHandle( cmsHTRANSFORM h = nullptr ) : handle( h ) {}
+    ~CmsTransformHandle() { if( handle ) cmsDeleteTransform( handle ); }
+    CmsTransformHandle( const CmsTransformHandle& ) = delete;
+    CmsTransformHandle& operator=( const CmsTransformHandle& ) = delete;
+
+    [[nodiscard]] cmsHTRANSFORM get() const { return handle; }
+    explicit operator bool() const { return handle != nullptr; }
+    void reset( cmsHTRANSFORM h = nullptr ) { if( handle ) cmsDeleteTransform( handle ); handle = h; }
+
+    cmsHTRANSFORM handle;
+};
+
+struct CmsToneCurveHandle
+{
+    explicit CmsToneCurveHandle( cmsToneCurve* h = nullptr ) : handle( h ) {}
+    ~CmsToneCurveHandle() { if( handle ) cmsFreeToneCurve( handle ); }
+    CmsToneCurveHandle( const CmsToneCurveHandle& ) = delete;
+    CmsToneCurveHandle& operator=( const CmsToneCurveHandle& ) = delete;
+
+    [[nodiscard]] cmsToneCurve* get() const { return handle; }
+
+    cmsToneCurve* handle;
+};
+
+uint32_t ReadJpegRows( jpeg_decompress_struct* cinfo, uint8_t* chunkBuf, JSAMPROW* rowPtrs, uint8_t* rowBuf,
+                       uint32_t width, uint32_t want, bool direct, uint32_t comps )
+{
+    if( direct )
+    {
+        for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = chunkBuf + (size_t)i * width * 4;
+        uint32_t n = 0;
+        while( n < want )
+        {
+            const JDIMENSION got = jpeg_read_scanlines( cinfo, rowPtrs + n, want - n );
+            if( got == 0 ) break;
+            n += (uint32_t)got;
+        }
+        return n;
+    }
+
+    uint8_t* ptr = chunkBuf;
+    uint32_t n = 0;
+    while( n < want )
+    {
+        JSAMPROW rp = rowBuf;
+        if( jpeg_read_scanlines( cinfo, &rp, 1 ) != 1 ) break;
+        if( comps == 1 )
+        {
+            for( uint32_t x = 0; x < width; x++ )
+            {
+                const uint32_t col = uint32_t( rowBuf[x] ) * 0x010101u | 0xFF000000u;
+                memcpy( ptr, &col, 4 );
+                ptr += 4;
+            }
+        }
+        else
+        {
+            for( uint32_t x = 0; x < width; x++ )
+            {
+                uint32_t col;
+                memcpy( &col, rowBuf + x * 3, 4 );
+                col |= 0xFF000000;
+                memcpy( ptr, &col, 4 );
+                ptr += 4;
+            }
+        }
+        n++;
+    }
+    return n;
+}
+
+void ConvertToHalf( TaskDispatch* td, const float* src, half_float::half* dst, size_t sz )
+{
+    if( !td )
+    {
+        HalfConv::FloatToHalf( src, dst, sz );
+        return;
+    }
+    size_t off = 0;
+    while( sz > 0 )
+    {
+        const auto chunk = std::min( sz, size_t( 64 * 1024 ) );
+        td->Queue( [src, dst, off, chunk] { HalfConv::FloatToHalf( src + off, dst + off, chunk ); } );
+        off += chunk;
+        sz -= chunk;
+    }
+    td->Sync();
+}
 }
 
 std::unique_ptr<Bitmap> JpgLoader::LoadNoColorspace()
@@ -583,11 +688,11 @@ static void BuildGainMapLut( const Channel& ch, float* lut )
     for( int i = 0; i < 256; i++ ) lut[i] = powf( i / 255.f, revGamma );
 }
 
-static void ResizePlane( TaskDispatch* td, float*& plane, size_t inW, size_t inH, size_t outW, size_t outH )
+static std::unique_ptr<float[]> ResizePlane( TaskDispatch* td, const float* plane, size_t inW, size_t inH, size_t outW, size_t outH )
 {
-    auto data = PixelAlloc<float>( outW, outH, 1 );
+    std::unique_ptr<float[]> data( PixelAlloc<float>( outW, outH, 1 ) );
     STBIR_RESIZE resize;
-    stbir_resize_init( &resize, plane, inW, inH, 0, data, outW, outH, 0, STBIR_1CHANNEL, STBIR_TYPE_FLOAT );
+    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_1CHANNEL, STBIR_TYPE_FLOAT );
     if( !td )
     {
         CheckPanic( stbir_resize_extended( &resize ), "Failed to resize gain map" );
@@ -606,8 +711,7 @@ static void ResizePlane( TaskDispatch* td, float*& plane, size_t inW, size_t inH
         td->Sync();
         stbir_free_samplers( &resize );
     }
-    delete[] plane;
-    plane = data;
+    return data;
 }
 
 static std::unique_ptr<float[]> ResizeFloatRgba( TaskDispatch* td, const float* plane, size_t inW, size_t inH, size_t outW, size_t outH )
@@ -974,151 +1078,26 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     }
 }
 
-std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
+std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray )
 {
-    if( !IsHdr() ) return nullptr;
-
-    auto base = LoadNoColorspace();
-    if( !base ) return nullptr;
-
-    cmsHPROFILE altProfile = nullptr;
-    if( m_isIso && m_gainMapOffset >= 0 && ProbeAlternateSpace( *m_file, m_gainMapOffset, altProfile ) )
-    {
-        mclog( LogLevel::Info, "JPEG: Applying gain map in the alternate colour space" );
-    }
-
-    const auto bw = base->Width();
-    const auto bh = base->Height();
-    const auto px = PixelCount( bw, bh );
-    std::unique_ptr<float[]> baseFloat( new float[px * 4] );
-
-    const auto toStorage = [this, bw, bh, colorspace]( const std::unique_ptr<float[]>& src ) -> std::unique_ptr<BitmapHdr> {
-        auto bmp = std::make_unique<BitmapHdr>( bw, bh, colorspace, m_orientation );
-        auto dst = bmp->Data();
-        size_t sz = PixelChannelCount( bw, bh );
-        if( m_td )
-        {
-            size_t off = 0;
-            while( sz > 0 )
-            {
-                const auto chunk = std::min( sz, size_t( 64 * 1024 ) );
-                m_td->Queue( [s = src.get(), dst, off, chunk] { HalfConv::FloatToHalf( s + off, dst + off, chunk ); } );
-                off += chunk;
-                sz -= chunk;
-            }
-            m_td->Sync();
-        }
-        else
-        {
-            HalfConv::FloatToHalf( src.get(), dst, sz );
-        }
-        return bmp;
-    };
-
-    cmsToneCurve* linear = cmsBuildGamma( nullptr, 1 );
-    cmsToneCurve* linear3[3] = { linear, linear, linear };
-    cmsHPROFILE profileIn;
-    auto profileOut = cmsCreateRGBProfile( &white709, colorspace == Colorspace::BT2020 ? &primaries2020 : &primaries709, linear3 );
-    if( m_iccData )
-    {
-        mclog( LogLevel::Info, "ICC profile size: %u", m_iccSz );
-        profileIn = cmsOpenProfileFromMem( m_iccData, m_iccSz );
-    }
-    else if( m_cmyk )
-    {
-        Unembed( CmykIcm );
-        profileIn = cmsOpenProfileFromMem( CmykIcm->data(), CmykIcm->size() );
-    }
-    else
-    {
-        profileIn = cmsCreate_sRGBProfile();
-    }
-    const auto spaceProfile = altProfile ? altProfile : profileOut;
-    if( !m_cmyk )
-    {
-        const IccTransform icc( profileIn, spaceProfile );
-        if( !icc.Run( m_td, base->Data(), baseFloat.get(), px ) )
-        {
-            cmsCloseProfile( profileIn );
-            cmsCloseProfile( profileOut );
-            if( altProfile ) cmsCloseProfile( altProfile );
-            cmsFreeToneCurve( linear );
-            mclog( LogLevel::Error, "JPEG: Failed to create color transform" );
-            return nullptr;
-        }
-    }
-    else
-    {
-        auto transform = cmsCreateTransform( profileIn, TYPE_CMYK_8_REV, spaceProfile, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
-        if( transform )
-        {
-            CmsTransform( m_td, transform, base->Data(), baseFloat.get(), px );
-            cmsDeleteTransform( transform );
-        }
-        else
-        {
-            cmsHPROFILE profileSrgb = cmsCreate_sRGBProfile();
-            transform = cmsCreateTransform( profileIn, TYPE_CMYK_8_REV, profileSrgb, TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 );
-            if( !transform )
-            {
-                cmsCloseProfile( profileSrgb );
-                cmsCloseProfile( profileIn );
-                cmsCloseProfile( profileOut );
-                if( altProfile ) cmsCloseProfile( altProfile );
-                cmsFreeToneCurve( linear );
-                mclog( LogLevel::Error, "JPEG: Failed to create transform to sRGB" );
-                return nullptr;
-            }
-            CmsTransform( m_td, transform, base->Data(), base->Data(), px );
-            cmsDeleteTransform( transform );
-            transform = cmsCreateTransform( profileSrgb, TYPE_RGBA_8, spaceProfile, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 );
-            CheckPanic( transform, "Failed to create sRGB to HDR transform" );
-            CmsTransform( m_td, transform, base->Data(), baseFloat.get(), px );
-            cmsDeleteTransform( transform );
-            cmsCloseProfile( profileSrgb );
-        }
-    }
-    cmsCloseProfile( profileIn );
-    cmsFreeToneCurve( linear );
-
-    base.reset();
-
-    auto finishColor = [this, &baseFloat, &altProfile, profileOut, px] {
-        if( altProfile )
-        {
-            const IccTransform icc( altProfile, profileOut );
-            if( !icc.RunFloat( m_td, baseFloat.get(), baseFloat.get(), px ) )
-            {
-                mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
-            }
-            cmsCloseProfile( altProfile );
-            altProfile = nullptr;
-        }
-        cmsCloseProfile( profileOut );
-    };
-
-    if( m_gainMapOffset < 0 )
-    {
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
-        finishColor();
-        return toStorage( baseFloat );
-    }
-
+    gray = false;
     fseek( *m_file, m_gainMapOffset, SEEK_SET );
-
-    uint8_t* gainMap = nullptr;
 
     jpeg_decompress_struct gcinfo;
     JpgErrorMgr jerr;
     gcinfo.err = jpeg_std_error( &jerr.pub );
     jerr.pub.error_exit = []( j_common_ptr cinfo ) { longjmp( ((JpgErrorMgr*)cinfo->err)->setjmp_buffer, 1 ); };
+
+    float* volatile rawPlane = nullptr;
+    uint8_t* volatile rawRow = nullptr;
     if( setjmp( jerr.setjmp_buffer ) )
     {
         jpeg_destroy_decompress( &gcinfo );
-        delete[] gainMap;
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
-        finishColor();
-        return toStorage( baseFloat );
+        float* plane = rawPlane;
+        delete[] plane;
+        uint8_t* row = rawRow;
+        delete[] row;
+        return nullptr;
     }
 
     jpeg_create_decompress( &gcinfo );
@@ -1128,8 +1107,6 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
     jpeg_read_header( &gcinfo, TRUE );
 
     float hdrCapMin, hdrCapMax;
-    Channel ch[3];
-
     bool loaded = false;
     if( m_isIso )
     {
@@ -1199,9 +1176,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
         {
             mclog( LogLevel::Warning, "JPEG: No XMP metadata found for gain map" );
             jpeg_destroy_decompress( &gcinfo );
-            if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
-            finishColor();
-            return toStorage( baseFloat );
+            return nullptr;
         }
 
         auto root = doc->child( "x:xmpmeta" ).child( "rdf:RDF" ).child( "rdf:Description" );
@@ -1209,9 +1184,7 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
         {
             mclog( LogLevel::Warning, "JPEG: No gain map metadata found in XMP" );
             jpeg_destroy_decompress( &gcinfo );
-            if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
-            finishColor();
-            return toStorage( baseFloat );
+            return nullptr;
         }
 
         const auto attrGamma = root.attribute( "hdrgm:Gamma" );
@@ -1241,89 +1214,283 @@ std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
     {
         mclog( LogLevel::Warning, "JPEG: No gain map metadata found" );
         jpeg_destroy_decompress( &gcinfo );
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
-        finishColor();
-        return toStorage( baseFloat );
+        return nullptr;
     }
 
     jpeg_start_decompress( &gcinfo );
     const auto gmChannels = gcinfo.output_components;
-    gainMap = new uint8_t[PixelChannelCount( gcinfo.output_width, gcinfo.output_height, gmChannels )];
-    auto ptr = gainMap;
-    while( gcinfo.output_scanline < gcinfo.output_height )
-    {
-        jpeg_read_scanlines( &gcinfo, &ptr, 1 );
-        ptr += gcinfo.output_width * gmChannels;
-    }
-    jpeg_finish_decompress( &gcinfo );
-
     const auto gmW = gcinfo.output_width;
     const auto gmH = gcinfo.output_height;
-    jpeg_destroy_decompress( &gcinfo );
 
-    auto src = gainMap;
-    if( gmChannels == 1 )
+    try
     {
-        auto plane = PixelAlloc<float>( gmW, gmH, 1 );
-        auto dstP = plane;
-        auto n = PixelCount( gmW, gmH );
-        float lut[256];
-        BuildGainMapLut( ch[0], lut );
-        while( n-- > 0 ) *dstP++ = lut[*src++];
-        delete[] gainMap;
-
-        if( gmW != bw || gmH != bh )
+        if( gmChannels == 1 )
         {
-            ResizePlane( m_td, plane, gmW, gmH, bw, bh );
+            gray = true;
+            rawRow = new uint8_t[gmW];
+            rawPlane = PixelAlloc<float>( gmW, gmH, 1 );
+            float lut[256];
+            BuildGainMapLut( ch[0], lut );
+            for( uint32_t y = 0; y < gmH; y++ )
+            {
+                JSAMPROW rp = rawRow;
+                jpeg_read_scanlines( &gcinfo, &rp, 1 );
+                float* dst = rawPlane + (size_t)y * gmW;
+                for( uint32_t x = 0; x < gmW; x++ ) dst[x] = lut[rawRow[x]];
+            }
         }
-
-        auto dstG = baseFloat.get();
-        ApplyGainMapGray( dstG, dstG, plane, px, ch, m_td );
+        else if( gmChannels == 3 )
+        {
+            rawRow = new uint8_t[(size_t)gmW * 3];
+            rawPlane = PixelAlloc<float>( gmW, gmH, 4 );
+            float luts[3][256];
+            BuildGainMapLut( ch[0], luts[0] );
+            BuildGainMapLut( ch[1], luts[1] );
+            BuildGainMapLut( ch[2], luts[2] );
+            for( uint32_t y = 0; y < gmH; y++ )
+            {
+                JSAMPROW rp = rawRow;
+                jpeg_read_scanlines( &gcinfo, &rp, 1 );
+                const uint8_t* src = rawRow;
+                float* dst = rawPlane + (size_t)y * gmW * 4;
+                for( uint32_t x = 0; x < gmW; x++ )
+                {
+                    *dst++ = luts[0][*src++];
+                    *dst++ = luts[1][*src++];
+                    *dst++ = luts[2][*src++];
+                    *dst++ = 1.f;
+                }
+            }
+        }
+        else
+        {
+            mclog( LogLevel::Warning, "JPEG: Unsupported gain map format, %d components", gmChannels );
+            jpeg_destroy_decompress( &gcinfo );
+            return nullptr;
+        }
+    }
+    catch( const std::bad_alloc& )
+    {
+        jpeg_destroy_decompress( &gcinfo );
+        float* plane = rawPlane;
         delete[] plane;
-        finishColor();
-        return toStorage( baseFloat );
+        uint8_t* row = rawRow;
+        delete[] row;
+        throw;
     }
 
-    if( gmChannels != 3 )
+    jpeg_finish_decompress( &gcinfo );
+    jpeg_destroy_decompress( &gcinfo );
     {
-        mclog( LogLevel::Warning, "JPEG: Unsupported gain map format, %d components", gmChannels );
-        delete[] gainMap;
-        if( m_cmyk ) SetOpaqueAlpha( baseFloat.get(), px );
-        finishColor();
-        return toStorage( baseFloat );
+        uint8_t* row = rawRow;
+        delete[] row;
+        rawRow = nullptr;
     }
-
-    std::unique_ptr<float[]> gmFloat( new float[PixelChannelCount( gmW, gmH )] );
-
-    auto dst = gmFloat.get();
-    auto sz = PixelCount( gmW, gmH );
-    float luts[3][256];
-    BuildGainMapLut( ch[0], luts[0] );
-    BuildGainMapLut( ch[1], luts[1] );
-    BuildGainMapLut( ch[2], luts[2] );
-    while( sz-- > 0 )
-    {
-        *dst++ = luts[0][*src++];
-        *dst++ = luts[1][*src++];
-        *dst++ = luts[2][*src++];
-        *dst++ = 1.f;
-    }
-    delete[] gainMap;
+    std::unique_ptr<float[]> plane( rawPlane );
+    rawPlane = nullptr;
 
     if( gmW != bw || gmH != bh )
     {
-        gmFloat = ResizeFloatRgba( m_td, gmFloat.get(), gmW, gmH, bw, bh );
+        if( gray ) plane = ResizePlane( m_td, plane.get(), gmW, gmH, bw, bh );
+        else plane = ResizeFloatRgba( m_td, plane.get(), gmW, gmH, bw, bh );
+    }
+    return plane;
+}
+
+std::unique_ptr<BitmapHdr> JpgLoader::LoadHdr( Colorspace colorspace )
+{
+    if( !IsHdr() ) return nullptr;
+
+    const uint32_t width = m_cinfo->image_width;
+    const uint32_t height = m_cinfo->image_height;
+
+    auto bmp = std::make_unique<BitmapHdr>( width, height, colorspace, m_orientation );
+    if( !LoadHdrCore( colorspace, bmp.get(), nullptr ) ) return nullptr;
+    return bmp;
+}
+
+bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSink* sink )
+{
+    const uint32_t width = m_cinfo->image_width;
+    const uint32_t height = m_cinfo->image_height;
+    if( !width || !height ) return false;
+
+    const long baseFilePos = ftell( *m_file );
+
+    cmsHPROFILE rawAlt = nullptr;
+    if( m_isIso && m_gainMapOffset >= 0 && ProbeAlternateSpace( *m_file, m_gainMapOffset, rawAlt ) )
+    {
+        mclog( LogLevel::Info, "JPEG: Applying gain map in the alternate colour space" );
+    }
+    CmsProfileHandle altProfile( rawAlt );
+
+    Channel ch[3] = {};
+    bool gainGray = false;
+    std::unique_ptr<float[]> gainPlane;
+    if( m_gainMapOffset >= 0 ) gainPlane = PrepareGainMap( width, height, ch, gainGray );
+    fseek( *m_file, baseFilePos, SEEK_SET );
+
+    CmsToneCurveHandle linear( cmsBuildGamma( nullptr, 1 ) );
+    cmsToneCurve* linear3[3] = { linear.get(), linear.get(), linear.get() };
+    CmsProfileHandle profileOut( cmsCreateRGBProfile( &white709, colorspace == Colorspace::BT2020 ? &primaries2020 : &primaries709, linear3 ) );
+    CmsProfileHandle profileIn;
+    if( m_iccData )
+    {
+        mclog( LogLevel::Info, "ICC profile size: %u", m_iccSz );
+        profileIn.reset( cmsOpenProfileFromMem( m_iccData, m_iccSz ) );
+    }
+    else if( m_cmyk )
+    {
+        Unembed( CmykIcm );
+        profileIn.reset( cmsOpenProfileFromMem( CmykIcm->data(), CmykIcm->size() ) );
+    }
+    else
+    {
+        profileIn.reset( cmsCreate_sRGBProfile() );
     }
 
-    sz = px;
+    cmsHPROFILE spaceProfile = altProfile ? altProfile.get() : profileOut.get();
 
-    dst = baseFloat.get();
-    auto gm = gmFloat.get();
+    std::unique_ptr<IccTransform> icc;
+    std::unique_ptr<IccTransform> altIcc;
+    CmsProfileHandle profileSrgb;
+    CmsTransformHandle cmykTransform;
+    CmsTransformHandle cmykToSrgb;
+    CmsTransformHandle srgbToHdr;
+    if( !m_cmyk )
+    {
+        icc = std::make_unique<IccTransform>( profileIn.get(), spaceProfile );
+    }
+    else
+    {
+        cmykTransform.reset( cmsCreateTransform( profileIn.get(), TYPE_CMYK_8_REV, spaceProfile, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 ) );
+        if( !cmykTransform )
+        {
+            profileSrgb.reset( cmsCreate_sRGBProfile() );
+            cmykToSrgb.reset( cmsCreateTransform( profileIn.get(), TYPE_CMYK_8_REV, profileSrgb.get(), TYPE_RGBA_8, INTENT_PERCEPTUAL, 0 ) );
+            if( !cmykToSrgb )
+            {
+                mclog( LogLevel::Error, "JPEG: Failed to create transform to sRGB" );
+                return false;
+            }
+            srgbToHdr.reset( cmsCreateTransform( profileSrgb.get(), TYPE_RGBA_8, spaceProfile, TYPE_RGBA_FLT, INTENT_PERCEPTUAL, 0 ) );
+            CheckPanic( srgbToHdr.get(), "Failed to create sRGB to HDR transform" );
+        }
+    }
+    if( altProfile ) altIcc = std::make_unique<IccTransform>( altProfile.get(), profileOut.get() );
 
-    ApplyGainMap( dst, dst, gm, sz, ch, m_td );
+    static const bool extensions = HasColorspaceExtensions();
+    constexpr size_t targetPixels = size_t( 2 ) * 1024 * 1024;
+    const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( height, (uint32_t)( targetPixels / std::max<size_t>( width, 1 ) ) ) );
+    const bool direct = m_cmyk || extensions;
 
-    finishColor();
-    return toStorage( baseFloat );
+    std::vector<uint8_t> chunkBuf;
+    std::vector<JSAMPROW> rowPtrs;
+    std::unique_ptr<uint8_t[]> rowBuf;
+    std::unique_ptr<float[]> floatChunk;
+    std::unique_ptr<uint16_t[]> halfChunk;
+    try
+    {
+        chunkBuf.resize( (size_t)width * 4 * chunkRows );
+        rowPtrs.resize( chunkRows );
+        floatChunk.reset( PixelAlloc<float>( width, chunkRows, 4 ) );
+        if( !direct ) rowBuf.reset( new uint8_t[(size_t)width * 4 + 1] );
+        if( sink ) halfChunk.reset( new uint16_t[(size_t)width * chunkRows * 4] );
+    }
+    catch( const std::bad_alloc& )
+    {
+        mclog( LogLevel::Error, "JPEG: out of memory staging HDR chunk decode" );
+        return false;
+    }
+
+    try
+    {
+        JpgErrorMgr jerr;
+        m_cinfo->err = jpeg_std_error( &jerr.pub );
+        jerr.pub.error_exit = []( j_common_ptr cinfo ) { longjmp( ((JpgErrorMgr*)cinfo->err)->setjmp_buffer, 1 ); };
+        if( setjmp( jerr.setjmp_buffer ) )
+        {
+            m_cinfo->err->output_message( (j_common_ptr)m_cinfo );
+            jpeg_abort( (j_common_ptr)m_cinfo );
+            return false;
+        }
+
+#ifdef JCS_EXTENSIONS
+        if( extensions && !m_cmyk ) m_cinfo->out_color_space = JCS_EXT_RGBX;
+#endif
+        jpeg_start_decompress( m_cinfo );
+        CheckPanic( m_cinfo->output_width == width && m_cinfo->output_height == height, "JPEG output dimensions changed" );
+
+        const auto comps = m_cinfo->output_components;
+        bool altFailed = false;
+        bool altWarned = false;
+        uint32_t row = 0;
+
+        while( row < height )
+        {
+            const uint32_t want = std::min( chunkRows, height - row );
+            const uint32_t n = ReadJpegRows( m_cinfo, chunkBuf.data(), rowPtrs.data(), rowBuf.get(), width, want, direct, comps );
+            if( n == 0 ) break;
+
+            const size_t px = size_t( width ) * n;
+            float* f = floatChunk.get();
+            if( !m_cmyk )
+            {
+                if( !icc->Run( m_td, chunkBuf.data(), f, px ) )
+                {
+                    mclog( LogLevel::Error, "JPEG: Failed to create color transform" );
+                    jpeg_abort( (j_common_ptr)m_cinfo );
+                    return false;
+                }
+            }
+            else if( cmykTransform )
+            {
+                CmsTransform( m_td, cmykTransform.get(), chunkBuf.data(), f, px );
+            }
+            else
+            {
+                CmsTransform( m_td, cmykToSrgb.get(), chunkBuf.data(), chunkBuf.data(), px );
+                CmsTransform( m_td, srgbToHdr.get(), chunkBuf.data(), f, px );
+            }
+
+            if( gainPlane )
+            {
+                if( gainGray ) ApplyGainMapGray( f, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
+                else ApplyGainMap( f, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
+            }
+            if( m_cmyk && !gainPlane ) SetOpaqueAlpha( f, px );
+            if( altIcc && !altFailed )
+            {
+                if( !altIcc->RunFloat( m_td, f, f, px ) )
+                {
+                    if( !altWarned )
+                    {
+                        mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
+                        altWarned = true;
+                    }
+                    altFailed = true;
+                }
+            }
+
+            half_float::half* halfDst = sink ? reinterpret_cast<half_float::half*>( halfChunk.get() ) : outBitmap->Data() + (size_t)row * width * 4;
+            ConvertToHalf( m_td, f, halfDst, px * 4 );
+            if( sink ) sink->Push( halfChunk.get(), n );
+            row += n;
+        }
+
+        if( row != height )
+        {
+            jpeg_abort( (j_common_ptr)m_cinfo );
+            return false;
+        }
+        jpeg_finish_decompress( m_cinfo );
+        return true;
+    }
+    catch( ... )
+    {
+        if( m_td ) m_td->Sync();
+        throw;
+    }
 }
 
 // Returns the file position of the MPF TIFF header (first byte after the 'MPF\0' fourcc), or -1.

@@ -717,6 +717,8 @@ bool PngLoader::LoadChunks( RowSink& sink )
             cmsCloseProfile( profileOut );
         }
 
+        const bool identity = fast && fast->IsIdentityU8();
+
         if( adam7 )
         {
             for( int pass = 0; pass < passes; pass++ )
@@ -724,7 +726,7 @@ bool PngLoader::LoadChunks( RowSink& sink )
                 for( uint32_t i = 0; i < height; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, rowPtrs.data(), nullptr, height );
             }
-            if( fast ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, height ) );
+            if( fast && !identity ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, height ) );
             else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, height ) );
             for( png_uint_32 y = 0; y < height; y += chunkRows )
             {
@@ -739,7 +741,7 @@ bool PngLoader::LoadChunks( RowSink& sink )
                 const uint32_t n = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
                 for( uint32_t i = 0; i < n; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, rowPtrs.data(), nullptr, n );
-                if( fast ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
+                if( fast && !identity ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
                 else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
                 sink.Push( chunkBuf.data(), n );
             }

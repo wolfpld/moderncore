@@ -27,6 +27,7 @@ public:
 
     bool PrepareU8();
     bool RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const;
+    bool IsIdentityU8() const { return m_u8Identity; }
 
     explicit operator bool() const { return m_valid; }
     bool SupportsFloat() const { return m_valid && m_linear; }
@@ -41,6 +42,7 @@ private:
     bool m_encodeValid = false;
     bool m_ready = false;
     bool m_u8Ready = false;
+    bool m_u8Identity = false;
     bool m_encodeLutBuilt = false;
     cmsToneCurve* m_inTrc[3] = {};
     cmsToneCurve* m_outTrc[3] = {};

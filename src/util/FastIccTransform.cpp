@@ -767,8 +767,50 @@ bool FastIccTransform::RunCodedToU8( TaskDispatch* td, const float* input, uint8
 bool FastIccTransform::PrepareU8()
 {
     m_u8Ready = false;
+    m_u8Identity = false;
     if( !BuildEncodeLut() ) return false;
     m_u8Ready = true;
+
+    float lmin[3], lmax[3];
+    for( size_t c = 0; c < 3; c++ )
+    {
+        lmin[c] = lmax[c] = m_lut[c][0];
+        for( size_t v = 1; v < 256; v++ )
+        {
+            lmin[c] = std::min( lmin[c], m_lut[c][v] );
+            lmax[c] = std::max( lmax[c], m_lut[c][v] );
+        }
+    }
+
+    bool identity = true;
+    const double scale = double( EncodeGrid - 1 );
+    for( size_t r = 0; r < 3 && identity; r++ )
+    {
+        double offMin = 0, offMax = 0;
+        for( size_t c = 0; c < 3; c++ )
+        {
+            if( c == r ) continue;
+            const double a = m_mat[r*3+c] * lmin[c];
+            const double b = m_mat[r*3+c] * lmax[c];
+            offMin += std::min( a, b );
+            offMax += std::max( a, b );
+        }
+        const double diag = m_mat[r*3+r];
+        for( size_t v = 0; v < 256; v++ )
+        {
+            const double lo = std::min( std::max( diag * m_lut[r][v] + offMin, 0.0 ), 1.0 );
+            const double hi = std::min( std::max( diag * m_lut[r][v] + offMax, 0.0 ), 1.0 );
+            const size_t i0 = size_t( std::max( lo * scale - 0.01, 0.0 ) );
+            const size_t i1 = std::min( size_t( hi * scale + 0.01 ), EncodeGrid - 1 );
+            const auto enc = m_encodeLut.data() + r * EncodeGrid;
+            if( enc[i0] != v || enc[i1] != v )
+            {
+                identity = false;
+                break;
+            }
+        }
+    }
+    m_u8Identity = identity;
     return true;
 }
 

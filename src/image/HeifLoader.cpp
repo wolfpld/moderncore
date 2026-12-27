@@ -1061,33 +1061,83 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
         half_float::half lut[256];
         for( size_t i=0; i<256; i++ ) lut[i] = half_float::half( i / 255.f );
 
-        std::vector<half_float::half> tmp( w * h );
-        auto dst = tmp.data();
-        for( int y=0; y<h; y++ )
-        {
-            for( int x=0; x<w; x++ )
+        std::vector<half_float::half> tmp( (size_t)w * h );
+        const auto convertRows = [src, stride, w, lutPtr = lut]( half_float::half* dst, int y0, int rows ) {
+            for( int y = 0; y < rows; y++ )
             {
-                *dst++ = lut[src[y*stride + x]];
+                const uint8_t* row = src + ( y0 + y ) * stride;
+                half_float::half* out = dst + (size_t)y * w;
+                for( int x = 0; x < w; x++ ) out[x] = lutPtr[row[x]];
             }
+        };
+        if( m_td )
+        {
+            const int rowChunk = std::max( 1, ( 1 << 20 ) / w );
+            for( int y = 0; y < h; y += rowChunk )
+            {
+                const int rows = std::min( rowChunk, h - y );
+                auto* dst = tmp.data() + (size_t)y * w;
+                m_td->Queue( [convertRows, dst, y, rows] { convertRows( dst, y, rows ); } );
+            }
+            m_td->Sync();
+        }
+        else
+        {
+            convertRows( tmp.data(), 0, h );
         }
         heif_image_release( gainMap );
 
         m_gainMap = PixelAlloc<half_float::half>( m_width, m_height, 1 );
         STBIR_RESIZE resize;
         stbir_resize_init( &resize, tmp.data(), w, h, 0, m_gainMap, m_width, m_height, 0, STBIR_1CHANNEL, STBIR_TYPE_HALF_FLOAT );
-        CheckPanic( stbir_resize_extended( &resize ), "Failed to resize HEIF gain map" );
-        const size_t total = size_t( m_width ) * m_height;
-        float scratch[4096];
-        for( size_t off=0; off<total; off+=4096 )
+        if( m_td )
         {
-            const auto chunk = std::min( total - off, size_t( 4096 ) );
-            HalfConv::HalfToFloat( m_gainMap + off, scratch, chunk );
-            for( size_t i=0; i<chunk; i++ )
+            auto threads = m_td->NumWorkers() + 1;
+            threads = stbir_build_samplers_with_splits( &resize, threads );
+            CheckPanic( threads, "Failed to build HEIF gain map resize samplers" );
+            for( size_t i = 0; i < threads; i++ )
             {
-                const float v = scratch[i];
-                scratch[i] = v < 0.081f ? v / 4.5f : std::powf( ( v + 0.099f ) / 1.099f, 1.f / 0.45f );
+                m_td->Queue( [i, &resize] {
+                    CheckPanic( stbir_resize_extended_split( &resize, i, 1 ), "Failed to resize HEIF gain map" );
+                } );
             }
-            HalfConv::FloatToHalf( scratch, m_gainMap + off, chunk );
+            m_td->Sync();
+            stbir_free_samplers( &resize );
+        }
+        else
+        {
+            CheckPanic( stbir_resize_extended( &resize ), "Failed to resize HEIF gain map" );
+        }
+
+        const size_t total = size_t( m_width ) * m_height;
+        const auto gammaChunk = []( half_float::half* base, size_t off, size_t count ) {
+            float scratch[4096];
+            for( size_t done = 0; done < count; )
+            {
+                const auto chunk = std::min( count - done, size_t( 4096 ) );
+                HalfConv::HalfToFloat( base + off + done, scratch, chunk );
+                for( size_t i = 0; i < chunk; i++ )
+                {
+                    const float v = scratch[i];
+                    scratch[i] = v < 0.081f ? v / 4.5f : std::powf( ( v + 0.099f ) / 1.099f, 1.f / 0.45f );
+                }
+                HalfConv::FloatToHalf( scratch, base + off + done, chunk );
+                done += chunk;
+            }
+        };
+        if( m_td )
+        {
+            constexpr size_t gammaTask = 64 * 1024;
+            for( size_t off = 0; off < total; off += gammaTask )
+            {
+                const size_t count = std::min( total - off, gammaTask );
+                m_td->Queue( [gammaChunk, map = m_gainMap, off, count] { gammaChunk( map, off, count ); } );
+            }
+            m_td->Sync();
+        }
+        else
+        {
+            gammaChunk( m_gainMap, 0, total );
         }
     }
 

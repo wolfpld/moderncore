@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <dirent.h>
 #include <format>
 #include <linux/input-event-codes.h>
@@ -17,6 +18,7 @@
 #include "Background.hpp"
 #include "BusyIndicator.hpp"
 #include "ImageView.hpp"
+#include "Orientation.hpp"
 #include "vulkan/ext/Texture.hpp"
 #include "Selection.hpp"
 #include "TextureFormats.hpp"
@@ -545,6 +547,7 @@ static void SaveImage( const char* path, ImageType type, const std::shared_ptr<I
     {
         CheckPanic( format == HdrFormat, "Saving EXR, but texture is not HDR!" );
         auto bmp = tex->ReadbackHdr( device );
+        bmp->NormalizeOrientation();
         bmp->SetColorspace( Colorspace::BT709, td );
         bmp->SaveExr( path );
         return;
@@ -554,10 +557,12 @@ static void SaveImage( const char* path, ImageType type, const std::shared_ptr<I
     if( format == SdrFormat )
     {
         bmp = tex->ReadbackSdr( device );
+        bmp->NormalizeOrientation();
     }
     else
     {
         auto hdr = tex->ReadbackHdr( device );
+        hdr->NormalizeOrientation();
         hdr->SetColorspace( Colorspace::BT709, td );
         bmp = hdr->Tonemap( ToneMap::Operator::PbrNeutral );
     }
@@ -608,6 +613,13 @@ void Viewport::KeyDown( uint32_t key, int mods )
         std::shared_ptr<BitmapAnim> anim;
         if( m_view->IsAnimated() ) anim = m_view->SnapshotAnimation();
         const bool animated = anim && anim->FrameCount() > 0;
+        if( animated )
+        {
+            for( size_t i = 0; i < anim->FrameCount(); i++ )
+            {
+                anim->GetFrame( i ).bmp->NormalizeOrientation();
+            }
+        }
         const auto isHdr = tex->Format() == HdrFormat;
 
         std::vector<nfdu8filteritem_t> filters;
@@ -959,6 +971,38 @@ void Viewport::SetMousePointer()
     }
 }
 
+static VkRect2D DisplayRectToStored( const VkRect2D& rect, int orientation, uint32_t storedW, uint32_t storedH )
+{
+    const int o = Orientation::Normalize( orientation );
+    if( o == 1 ) return rect;
+
+    const uint32_t displayW = Orientation::DisplayWidth( storedW, storedH, o );
+    const uint32_t displayH = Orientation::DisplayHeight( storedW, storedH, o );
+    float sx0, sy0, sx1, sy1;
+    Orientation::MapRect( Orientation::Inverse( o ), float( displayW ), float( displayH ),
+        float( rect.offset.x ), float( rect.offset.y ),
+        float( rect.offset.x + int32_t( rect.extent.width ) ), float( rect.offset.y + int32_t( rect.extent.height ) ),
+        sx0, sy0, sx1, sy1 );
+
+    const int32_t x0 = int32_t( std::lround( sx0 ) );
+    const int32_t y0 = int32_t( std::lround( sy0 ) );
+    const int32_t x1 = int32_t( std::lround( sx1 ) );
+    const int32_t y1 = int32_t( std::lround( sy1 ) );
+    return VkRect2D {
+        .offset = { x0, y0 },
+        .extent = { uint32_t( x1 - x0 ), uint32_t( y1 - y0 ) }
+    };
+}
+
+static bool IsFullClip( const VkRect2D& clip, int orientation, uint32_t storedW, uint32_t storedH )
+{
+    const int o = Orientation::Normalize( orientation );
+    const uint32_t displayW = Orientation::DisplayWidth( storedW, storedH, o );
+    const uint32_t displayH = Orientation::DisplayHeight( storedW, storedH, o );
+    return clip.offset.x == 0 && clip.offset.y == 0 &&
+           clip.extent.width == displayW && clip.extent.height == displayH;
+}
+
 static std::shared_ptr<BitmapAnim> CropAnimation( const std::shared_ptr<BitmapAnim>& anim, const VkRect2D& clip )
 {
     if( !anim || anim->FrameCount() == 0 ) return {};
@@ -967,14 +1011,17 @@ static std::shared_ptr<BitmapAnim> CropAnimation( const std::shared_ptr<BitmapAn
     if( !first.bmp ) return {};
     const uint32_t width = first.bmp->Width();
     const uint32_t height = first.bmp->Height();
+    const int orientation = Orientation::Normalize( first.bmp->Orientation() );
 
-    const bool crop = clip.offset.x != 0 || clip.offset.y != 0 ||
-                      clip.extent.width != width || clip.extent.height != height;
-    if( !crop ) return anim;
+    if( IsFullClip( clip, orientation, width, height ) ) return anim;
 
+    const uint32_t displayW = Orientation::DisplayWidth( width, height, orientation );
+    const uint32_t displayH = Orientation::DisplayHeight( width, height, orientation );
     if( clip.offset.x < 0 || clip.offset.y < 0 || clip.extent.width == 0 || clip.extent.height == 0 ) return {};
-    if( uint64_t( clip.offset.x ) + clip.extent.width > width ||
-        uint64_t( clip.offset.y ) + clip.extent.height > height ) return {};
+    if( uint64_t( clip.offset.x ) + clip.extent.width > displayW ||
+        uint64_t( clip.offset.y ) + clip.extent.height > displayH ) return {};
+
+    const auto stored = DisplayRectToStored( clip, orientation, width, height );
 
     auto cropped = std::make_shared<BitmapAnim>( uint32_t( anim->FrameCount() ) );
     for( size_t i = 0; i < anim->FrameCount(); i++ )
@@ -982,12 +1029,12 @@ static std::shared_ptr<BitmapAnim> CropAnimation( const std::shared_ptr<BitmapAn
         const auto& frame = anim->GetFrame( i );
         if( !frame.bmp || frame.bmp->Width() != width || frame.bmp->Height() != height ) return {};
 
-        auto bmp = std::make_shared<Bitmap>( clip.extent.width, clip.extent.height );
-        for( uint32_t y = 0; y < clip.extent.height; y++ )
+        auto bmp = std::make_shared<Bitmap>( stored.extent.width, stored.extent.height, orientation );
+        for( uint32_t y = 0; y < stored.extent.height; y++ )
         {
-            memcpy( bmp->Data() + size_t( y ) * clip.extent.width * 4,
-                    frame.bmp->Data() + ( size_t( y + clip.offset.y ) * width + clip.offset.x ) * 4,
-                    size_t( clip.extent.width ) * 4 );
+            memcpy( bmp->Data() + size_t( y ) * stored.extent.width * 4,
+                    frame.bmp->Data() + ( size_t( y + stored.offset.y ) * width + stored.offset.x ) * 4,
+                    size_t( stored.extent.width ) * 4 );
         }
         cropped->AddFrame( std::move( bmp ), frame.delay_us );
     }
@@ -1002,10 +1049,15 @@ static std::shared_ptr<BitmapAnim> CutAnimation( const std::shared_ptr<BitmapAni
     if( !first.bmp ) return {};
     const uint32_t width = first.bmp->Width();
     const uint32_t height = first.bmp->Height();
+    const int orientation = Orientation::Normalize( first.bmp->Orientation() );
 
+    const uint32_t displayW = Orientation::DisplayWidth( width, height, orientation );
+    const uint32_t displayH = Orientation::DisplayHeight( width, height, orientation );
     if( clip.offset.x < 0 || clip.offset.y < 0 || clip.extent.width == 0 || clip.extent.height == 0 ) return {};
-    if( uint64_t( clip.offset.x ) + clip.extent.width > width ||
-        uint64_t( clip.offset.y ) + clip.extent.height > height ) return {};
+    if( uint64_t( clip.offset.x ) + clip.extent.width > displayW ||
+        uint64_t( clip.offset.y ) + clip.extent.height > displayH ) return {};
+
+    const auto stored = DisplayRectToStored( clip, orientation, width, height );
 
     auto cut = std::make_shared<BitmapAnim>( uint32_t( anim->FrameCount() ) );
     for( size_t i = 0; i < anim->FrameCount(); i++ )
@@ -1013,9 +1065,9 @@ static std::shared_ptr<BitmapAnim> CutAnimation( const std::shared_ptr<BitmapAni
         const auto& frame = anim->GetFrame( i );
         if( !frame.bmp || frame.bmp->Width() != width || frame.bmp->Height() != height ) return {};
 
-        auto bmp = std::make_shared<Bitmap>( width, height );
+        auto bmp = std::make_shared<Bitmap>( width, height, orientation );
         memcpy( bmp->Data(), frame.bmp->Data(), size_t( width ) * height * 4 );
-        bmp->FillBlack( clip.offset.x, clip.offset.y, clip.extent.width, clip.extent.height );
+        bmp->FillBlack( stored.offset.x, stored.offset.y, stored.extent.width, stored.extent.height );
         cut->AddFrame( std::move( bmp ), frame.delay_us );
     }
     return cut;
@@ -1058,10 +1110,10 @@ bool Viewport::SendClipboard( const char* mimeType, int32_t fd )
                 bmp = hdr->Tonemap( ToneMap::Operator::PbrNeutral );
             }
 
-            if( m_clipboardClip.offset.x != 0 || m_clipboardClip.offset.y != 0 ||
-                m_clipboardClip.extent.width != bmp->Width() || m_clipboardClip.extent.height != bmp->Height() )
+            if( !IsFullClip( m_clipboardClip, bmp->Orientation(), bmp->Width(), bmp->Height() ) )
             {
-                bmp->Crop( m_clipboardClip.offset.x, m_clipboardClip.offset.y, m_clipboardClip.extent.width, m_clipboardClip.extent.height );
+                const auto stored = DisplayRectToStored( m_clipboardClip, bmp->Orientation(), bmp->Width(), bmp->Height() );
+                bmp->Crop( stored.offset.x, stored.offset.y, stored.extent.width, stored.extent.height );
             }
         }
         if( !bmp ) return false;
@@ -1083,6 +1135,7 @@ bool Viewport::SendClipboard( const char* mimeType, int32_t fd )
         }
 
         auto bmp = m_clipboard->ReadbackHdr( *m_device );
+        bmp->NormalizeOrientation();
         bmp->SetColorspace( Colorspace::BT709, m_td.get() );
 
         if( m_clipboardClip.offset.x != 0 || m_clipboardClip.offset.y != 0 ||
@@ -1246,12 +1299,14 @@ void Viewport::CutSelection()
     if( image->Format() == SdrFormat )
     {
         cutSdr = image->ReadbackSdr( *m_device );
-        cutSdr->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
+        const auto stored = DisplayRectToStored( sel, cutSdr->Orientation(), cutSdr->Width(), cutSdr->Height() );
+        cutSdr->FillBlack( stored.offset.x, stored.offset.y, stored.extent.width, stored.extent.height );
     }
     else
     {
         cutHdr = image->ReadbackHdr( *m_device );
-        cutHdr->FillBlack( sel.offset.x, sel.offset.y, sel.extent.width, sel.extent.height );
+        const auto stored = DisplayRectToStored( sel, cutHdr->Orientation(), cutHdr->Width(), cutHdr->Height() );
+        cutHdr->FillBlack( stored.offset.x, stored.offset.y, stored.extent.width, stored.extent.height );
     }
 
     std::lock_guard lock( m_lock );

@@ -882,7 +882,6 @@ std::unique_ptr<Bitmap> JpgLoader::Load()
 bool JpgLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
 {
     if( !m_cinfo && !Open() ) return false;
-    if( m_orientation > 1 ) return false;
     if( !IsHdr() ) return false;
 
     const uint32_t width = m_cinfo->image_width;

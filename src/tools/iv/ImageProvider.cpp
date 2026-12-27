@@ -3,6 +3,7 @@
 
 #include "ImageProvider.hpp"
 #include "ChunkSink.hpp"
+#include "Orientation.hpp"
 #include "image/ImageLoader.hpp"
 #include "image/PngLoader.hpp"
 #include "util/Bitmap.hpp"
@@ -250,6 +251,7 @@ void ImageProvider::Worker()
         std::shared_ptr<Texture> chunkedTex;
         std::vector<std::shared_ptr<VlkFence>> chunkedFences;
         uint32_t chunkedW = 0, chunkedH = 0;
+        int chunkedOrientation = 0;
 
         try
         {
@@ -271,6 +273,7 @@ void ImageProvider::Worker()
                         chunkedFences = std::move( taken.fences );
                         chunkedW = taken.width;
                         chunkedH = taken.height;
+                        chunkedOrientation = taken.orientation;
                     }
                     else
                     {
@@ -353,7 +356,8 @@ void ImageProvider::Worker()
                 .chunked = std::move( chunkedTex ),
                 .chunkedFences = std::move( chunkedFences ),
                 .chunkedWidth = chunkedW,
-                .chunkedHeight = chunkedH
+                .chunkedHeight = chunkedH,
+                .chunkedOrientation = chunkedOrientation
             } );
         }
         else if( anim )
@@ -369,10 +373,10 @@ void ImageProvider::Worker()
         }
         else if( bitmap || bitmapHdr )
         {
-            uint32_t width, height;
-            if( bitmap ) bitmap->NormalizeOrientation();
-            if( bitmapHdr ) bitmapHdr->NormalizeOrientation();
-            mclog( LogLevel::Info, "Image loaded: %ux%u", bitmap ? bitmap->Width() : bitmapHdr->Width(), bitmap ? bitmap->Height() : bitmapHdr->Height() );
+            const int orientation = Orientation::Normalize( bitmap ? bitmap->Orientation() : bitmapHdr->Orientation() );
+            const uint32_t srcW = bitmap ? bitmap->Width() : bitmapHdr->Width();
+            const uint32_t srcH = bitmap ? bitmap->Height() : bitmapHdr->Height();
+            mclog( LogLevel::Info, "Image loaded: %ux%u", Orientation::DisplayWidth( srcW, srcH, orientation ), Orientation::DisplayHeight( srcW, srcH, orientation ) );
             job.callback( job.userData, job.id, Result::Success, {
                 .bitmap = std::move( bitmap ),
                 .bitmapHdr = std::move( bitmapHdr ),

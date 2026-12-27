@@ -8,6 +8,7 @@
 #include <stb_image_resize2.h>
 #include <stdint.h>
 #include <string.h>
+#include <type_traits>
 
 #include "BitmapAccumSink.hpp"
 #include "JpgLoader.hpp"
@@ -453,7 +454,90 @@ static inline __m256 LoadGain8( const half_float::half* ptr )
 #endif
 #endif
 
-static void ApplyGainMapChunk( float* dst, const float* sdr, const half_float::half* gm, size_t sz, const Channel* ch )
+#if defined __SSE4_1__ && defined __FMA__ && defined __AVX512F__
+template<typename Out>
+static inline void StoreHdr16( Out* dst, __m512 v )
+{
+    if constexpr( std::is_same_v<Out, half_float::half> )
+    {
+#ifdef __F16C__
+        _mm256_storeu_si256( reinterpret_cast<__m256i*>( dst ), _mm512_cvtps_ph( v, _MM_FROUND_TO_NEAREST_INT ) );
+#else
+        alignas( 64 ) float tmp[16];
+        _mm512_store_ps( tmp, v );
+        for( int i = 0; i < 16; i++ ) dst[i] = half_float::half( tmp[i] );
+#endif
+    }
+    else
+    {
+        _mm512_storeu_ps( dst, v );
+    }
+}
+#endif
+
+#if defined __SSE4_1__ && defined __FMA__ && defined __AVX2__
+template<typename Out>
+static inline void StoreHdr8( Out* dst, __m256 v )
+{
+    if constexpr( std::is_same_v<Out, half_float::half> )
+    {
+#ifdef __F16C__
+        _mm_storeu_si128( reinterpret_cast<__m128i*>( dst ), _mm256_cvtps_ph( v, _MM_FROUND_TO_NEAREST_INT ) );
+#else
+        alignas( 32 ) float tmp[8];
+        _mm256_store_ps( tmp, v );
+        for( int i = 0; i < 8; i++ ) dst[i] = half_float::half( tmp[i] );
+#endif
+    }
+    else
+    {
+        _mm256_storeu_ps( dst, v );
+    }
+}
+#endif
+
+#if defined __SSE4_1__ && defined __FMA__
+template<typename Out>
+static inline void StoreHdr4( Out* dst, __m128 v )
+{
+    if constexpr( std::is_same_v<Out, half_float::half> )
+    {
+#ifdef __F16C__
+        _mm_storel_epi64( reinterpret_cast<__m128i*>( dst ), _mm_cvtps_ph( v, _MM_FROUND_TO_NEAREST_INT ) );
+#else
+        alignas( 16 ) float tmp[4];
+        _mm_store_ps( tmp, v );
+        for( int i = 0; i < 4; i++ ) dst[i] = half_float::half( tmp[i] );
+#endif
+    }
+    else
+    {
+        _mm_storeu_ps( dst, v );
+    }
+}
+#endif
+
+template<typename Out>
+static inline void StoreHdrPixel( Out* dst, float r, float g, float b )
+{
+    if constexpr( std::is_same_v<Out, half_float::half> )
+    {
+        dst[0] = half_float::half( r );
+        dst[1] = half_float::half( g );
+        dst[2] = half_float::half( b );
+        dst[3] = half_float::half( 1.f );
+    }
+    else
+    {
+        dst[0] = r;
+        dst[1] = g;
+        dst[2] = b;
+        dst[3] = 1.f;
+    }
+}
+
+template<typename Out>
+static void ApplyGainMapChunk( Out* dst, const float* sdr, const half_float::half* gm, size_t sz, const Channel* ch )
 {
 #if defined __SSE4_1__ && defined __FMA__
     const float gainMapMin[4] = { ch[0].gainMapMin, ch[1].gainMapMin, ch[2].gainMapMin, 0 };
@@ -485,7 +569,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const half_float::h
         __m512 vHdr = _mm512_fmsub_ps( vSdr1, logBoostExp, vOffsetHdr512 );
         __m512 vHdr1 = _mm512_mask_blend_ps( 0x8888, vHdr, _mm512_set1_ps( 1.f ) );
 
-        _mm512_storeu_ps( dst, _mm512_max_ps( vHdr1, _mm512_setzero_ps() ) );
+        StoreHdr16( dst, _mm512_max_ps( vHdr1, _mm512_setzero_ps() ) );
 
         dst += 16;
         gm += 16;
@@ -513,7 +597,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const half_float::h
         __m256 vHdr = _mm256_fmsub_ps( vSdr1, logBoostExp, vOffsetHdr256 );
         __m256 vHdr1 = _mm256_blend_ps( vHdr, _mm256_set1_ps( 1.f ), 0x88 );
 
-        _mm256_storeu_ps( dst, _mm256_max_ps( vHdr1, _mm256_setzero_ps() ) );
+        StoreHdr8( dst, _mm256_max_ps( vHdr1, _mm256_setzero_ps() ) );
 
         gm += 8;
         sdr += 8;
@@ -535,7 +619,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const half_float::h
         __m128 vHdr = _mm_fmsub_ps( vSdr1, logBoostExp, vOffsetHdr );
         __m128 vHdr1 = _mm_blend_ps( vHdr, _mm_set1_ps( 1.f ), 0x8 );
 
-        _mm_storeu_ps( dst, _mm_max_ps( vHdr1, _mm_setzero_ps() ) );
+        StoreHdr4( dst, _mm_max_ps( vHdr1, _mm_setzero_ps() ) );
 
         gm += 4;
         sdr += 4;
@@ -558,15 +642,14 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const half_float::h
         const auto b = ( *sdr++ + ch[2].offsetSdr ) * exp2( logBoostB ) - ch[2].offsetHdr;
         sdr++;
 
-        *dst++ = fmaxf( r, 0.f );
-        *dst++ = fmaxf( g, 0.f );
-        *dst++ = fmaxf( b, 0.f );
-        *dst++ = 1.0f;
+        StoreHdrPixel( dst, fmaxf( r, 0.f ), fmaxf( g, 0.f ), fmaxf( b, 0.f ) );
+        dst += 4;
     }
 #endif
 }
 
-static void ApplyGainMap( float* dst, const float* sdr, const half_float::half* gm, size_t sz, Channel* ch, TaskDispatch* td )
+template<typename Out>
+static void ApplyGainMap( Out* dst, const float* sdr, const half_float::half* gm, size_t sz, Channel* ch, TaskDispatch* td )
 {
     if( !td )
     {
@@ -587,7 +670,8 @@ static void ApplyGainMap( float* dst, const float* sdr, const half_float::half* 
     td->Sync();
 }
 
-static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const half_float::half* gm, size_t sz, const Channel* ch )
+template<typename Out>
+static void ApplyGainMapGrayChunk( Out* dst, const float* sdr, const half_float::half* gm, size_t sz, const Channel* ch )
 {
 #if defined __SSE4_1__ && defined __FMA__
     const float gainMapMin[4] = { ch[0].gainMapMin, ch[1].gainMapMin, ch[2].gainMapMin, 0 };
@@ -620,7 +704,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const half_floa
         __m512 vHdr = _mm512_fmsub_ps( vSdr1, logBoostExp, vOffsetHdr512 );
         __m512 vHdr1 = _mm512_mask_blend_ps( 0x8888, vHdr, _mm512_set1_ps( 1.f ) );
 
-        _mm512_storeu_ps( dst, _mm512_max_ps( vHdr1, _mm512_setzero_ps() ) );
+        StoreHdr16( dst, _mm512_max_ps( vHdr1, _mm512_setzero_ps() ) );
 
         dst += 16;
         sdr += 16;
@@ -650,7 +734,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const half_floa
         __m256 vHdr = _mm256_fmsub_ps( vSdr1, logBoostExp, vOffsetHdr256 );
         __m256 vHdr1 = _mm256_blend_ps( vHdr, _mm256_set1_ps( 1.f ), 0x88 );
 
-        _mm256_storeu_ps( dst, _mm256_max_ps( vHdr1, _mm256_setzero_ps() ) );
+        StoreHdr8( dst, _mm256_max_ps( vHdr1, _mm256_setzero_ps() ) );
 
         dst += 8;
         sdr += 8;
@@ -672,7 +756,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const half_floa
         __m128 vHdr = _mm_fmsub_ps( vSdr1, logBoostExp, vOffsetHdr );
         __m128 vHdr1 = _mm_blend_ps( vHdr, _mm_set1_ps( 1.f ), 0x8 );
 
-        _mm_storeu_ps( dst, _mm_max_ps( vHdr1, _mm_setzero_ps() ) );
+        StoreHdr4( dst, _mm_max_ps( vHdr1, _mm_setzero_ps() ) );
 
         dst += 4;
         sdr += 4;
@@ -691,15 +775,14 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const half_floa
         const auto b = ( *sdr++ + ch[2].offsetSdr ) * exp2( logBoostB ) - ch[2].offsetHdr;
         sdr++;
 
-        *dst++ = fmaxf( r, 0.f );
-        *dst++ = fmaxf( g2, 0.f );
-        *dst++ = fmaxf( b, 0.f );
-        *dst++ = 1.0f;
+        StoreHdrPixel( dst, fmaxf( r, 0.f ), fmaxf( g2, 0.f ), fmaxf( b, 0.f ) );
+        dst += 4;
     }
 #endif
 }
 
-static void ApplyGainMapGray( float* dst, const float* sdr, const half_float::half* gm, size_t sz, Channel* ch, TaskDispatch* td )
+template<typename Out>
+static void ApplyGainMapGray( Out* dst, const float* sdr, const half_float::half* gm, size_t sz, Channel* ch, TaskDispatch* td )
 {
     if( !td )
     {

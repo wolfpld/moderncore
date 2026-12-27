@@ -690,6 +690,43 @@ static void ApplyGainMapGrayChunk( Out* dst, const float* sdr, const half_float:
     __m512 vOffsetSdr512 = _mm512_broadcast_f32x4( vOffsetSdr );
     __m512 vOffsetHdr512 = _mm512_broadcast_f32x4( vOffsetHdr );
     const __m512i laneSel = _mm512_setr_epi32( 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3 );
+    const __m512 one = _mm512_set1_ps( 1.f ), zero = _mm512_setzero_ps();
+
+    if( ch[0].gainMapMin == ch[1].gainMapMin && ch[0].gainMapMin == ch[2].gainMapMin &&
+        ch[0].gainMapMax == ch[1].gainMapMax && ch[0].gainMapMax == ch[2].gainMapMax &&
+        ch[0].offsetSdr == ch[1].offsetSdr && ch[0].offsetSdr == ch[2].offsetSdr &&
+        ch[0].offsetHdr == ch[1].offsetHdr && ch[0].offsetHdr == ch[2].offsetHdr )
+    {
+        const __m512 gainMapMin = _mm512_set1_ps( ch[0].gainMapMin );
+        const __m512 gainMapMax = _mm512_set1_ps( ch[0].gainMapMax );
+        const __m512 offsetSdr = _mm512_set1_ps( ch[0].offsetSdr );
+        const __m512 offsetHdr = _mm512_set1_ps( ch[0].offsetHdr );
+        const __m512i laneSel1 = _mm512_setr_epi32( 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7 );
+        const __m512i laneSel2 = _mm512_setr_epi32( 8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11 );
+        const __m512i laneSel3 = _mm512_setr_epi32( 12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15 );
+
+        auto Blend = [&]( const float* s, __m512 boost ) -> __m512
+        {
+            const __m512 hdr = _mm512_fmsub_ps( _mm512_add_ps( _mm512_loadu_ps( s ), offsetSdr ), boost, offsetHdr );
+            return _mm512_max_ps( _mm512_mask_blend_ps( 0x8888, hdr, one ), zero );
+        };
+
+        while( sz >= 16 )
+        {
+            const __m512 gm16 = _mm512_cvtph_ps( _mm256_loadu_si256( reinterpret_cast<const __m256i*>( gm ) ) );
+            const __m512 logBoost = _mm512_fmadd_ps(
+                _mm512_sub_ps( one, gm16 ), gainMapMin, _mm512_mul_ps( gm16, gainMapMax ) );
+            const __m512 boost = _mm512_exp_ps( logBoost );
+            StoreHdr16( dst, Blend( sdr, _mm512_permutexvar_ps( laneSel, boost ) ) );
+            StoreHdr16( dst + 16, Blend( sdr + 16, _mm512_permutexvar_ps( laneSel1, boost ) ) );
+            StoreHdr16( dst + 32, Blend( sdr + 32, _mm512_permutexvar_ps( laneSel2, boost ) ) );
+            StoreHdr16( dst + 48, Blend( sdr + 48, _mm512_permutexvar_ps( laneSel3, boost ) ) );
+            dst += 64;
+            sdr += 64;
+            gm += 16;
+            sz -= 16;
+        }
+    }
 
     while( sz >= 4 )
     {

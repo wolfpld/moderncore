@@ -302,7 +302,10 @@ std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
     if( profileIn && profileOut && !m_cmyk )
     {
         FastIccTransform fast( profileIn, profileOut );
-        if( fast.PrepareU8() && fast.RunU8( m_td, bmp->Data(), px ) ) transformed = true;
+        if( fast.PrepareU8() )
+        {
+            if( fast.IsIdentityU8() || fast.RunU8( m_td, bmp->Data(), px ) ) transformed = true;
+        }
     }
     if( !transformed && profileIn )
     {
@@ -1026,11 +1029,12 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                 if( f->PrepareU8() ) fast = f.release();
             }
             if( !fast && profileIn ) transform = cmsCreateTransform( profileIn, m_cmyk ? TYPE_CMYK_8_REV : TYPE_RGBA_8, profileOut, TYPE_RGBA_8, INTENT_PERCEPTUAL, m_cmyk ? 0 : cmsFLAGS_COPY_ALPHA );
+            const bool identity = fast && fast->IsIdentityU8();
 
             const auto comps = m_cinfo->output_components;
 
             auto emitChunk = [&]( uint32_t n ) {
-                if( fast ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
+                if( fast && !identity ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
                 else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
                 if( m_cmyk )
                 {

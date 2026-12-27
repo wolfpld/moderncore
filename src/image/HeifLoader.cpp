@@ -326,34 +326,18 @@ std::unique_ptr<Bitmap> HeifLoader::Load()
         auto bmp = std::make_unique<Bitmap>( m_width, m_height );
         auto out = (uint32_t*)bmp->Data();
 
-        if( m_td )
+        size_t offset = 0;
+        size_t sz = m_width * m_height;
+        while( sz > 0 )
         {
-            size_t offset = 0;
-            size_t sz = m_width * m_height;
-            while( sz > 0 )
-            {
-                const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
-                m_td->Queue( [this, out, chunk, offset] {
-                    auto ptr = (float*)alloca( chunk * 4 * sizeof( float ) );
-                    LoadYCbCr( ptr, chunk, offset );
-                    ConvertYCbCrToRGB( ptr, chunk );
-                    if( m_identityTransform ) QuantizeRgba( ptr, (uint8_t*)out, chunk );
-                    else if( !m_fast || !m_fast->RunCodedToU8( nullptr, ptr, (uint8_t*)out, chunk ) ) cmsDoTransform( m_transform, ptr, out, chunk );
-                } );
-                out += chunk;
-                sz -= chunk;
-                offset += chunk;
-            }
-            m_td->Sync();
+            const auto chunk = std::min( sz, size_t( 16 * 1024 ) );
+            if( m_td ) m_td->Queue( [this, out, chunk, offset] { ConvertSdrChunk( out, chunk, offset ); } );
+            else ConvertSdrChunk( out, chunk, offset );
+            out += chunk;
+            sz -= chunk;
+            offset += chunk;
         }
-        else
-        {
-            auto tmp = std::unique_ptr<float[]>( new float[ (size_t)m_width * m_height * 4 ] );
-            LoadYCbCr( tmp.get(), m_width * m_height, 0 );
-            ConvertYCbCrToRGB( tmp.get(), m_width * m_height );
-            if( m_identityTransform ) QuantizeRgba( tmp.get(), (uint8_t*)out, m_width * m_height );
-            else if( !m_fast || !m_fast->RunCodedToU8( nullptr, tmp.get(), (uint8_t*)out, m_width * m_height ) ) cmsDoTransform( m_transform, tmp.get(), out, m_width * m_height );
-        }
+        if( m_td ) m_td->Sync();
 
         return bmp;
     }

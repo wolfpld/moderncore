@@ -171,7 +171,7 @@ bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
     cmsHPROFILE profileIn = nullptr;
     cmsHPROFILE profileOut = nullptr;
     std::unique_ptr<IccTransform> icc;
-    std::vector<Imf::Rgba> chunkBuf;
+    std::vector<Imf::Rgba> chunkBufs[2];
     try
     {
         const auto chroma = m_exr->header().findTypedAttribute<OPENEXR_IMF_INTERNAL_NAMESPACE::ChromaticitiesAttribute>( "chromaticities" );
@@ -225,19 +225,44 @@ bool ExrLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
         const auto chunkBudget = (int64_t)( 1024 * 1024 ) / std::max( int64_t( width ) * 8, int64_t( 1 ) );
         const uint32_t chunkRows = (uint32_t)std::max<int64_t>( 1, std::min<int64_t>( height, chunkBudget ) );
 
-        chunkBuf.resize( (size_t)width * chunkRows );
+        const bool pipeline = m_td && !fastPath && icc;
+        chunkBufs[0].resize( (size_t)width * chunkRows );
+        if( pipeline ) chunkBufs[1].resize( (size_t)width * chunkRows );
+
+        int slot = 0;
+        int pendingSlot = -1;
+        uint32_t pendingRows = 0;
+        auto flushPending = [&] {
+            if( pendingSlot < 0 ) return;
+            m_td->Sync();
+            FixAlpha( (half_float::half*)chunkBufs[pendingSlot].data(), (size_t)width * pendingRows );
+            sink.Push( chunkBufs[pendingSlot].data(), pendingRows );
+            pendingSlot = -1;
+        };
 
         for( int y = 0; y < height; y += chunkRows )
         {
             const int n = std::min<int>( chunkRows, height - y );
             const int scanFirst = dw.min.y + y;
-            m_exr->setFrameBuffer( chunkBuf.data() - dw.min.x - int64_t( scanFirst ) * width, 1, width );
+            auto& buf = chunkBufs[slot];
+            m_exr->setFrameBuffer( buf.data() - dw.min.x - int64_t( scanFirst ) * width, 1, width );
             m_exr->readPixels( scanFirst, scanFirst + n - 1 );
+            flushPending();
 
-            if( !fastPath && icc ) icc->RunHalf( m_td, (uint16_t*)chunkBuf.data(), (size_t)width * n );
-            FixAlpha( (half_float::half*)chunkBuf.data(), (size_t)width * n );
-            sink.Push( chunkBuf.data(), n );
+            if( pipeline && icc->QueueHalf( m_td, (uint16_t*)buf.data(), (size_t)width * n ) )
+            {
+                pendingSlot = slot;
+                pendingRows = n;
+                slot ^= 1;
+            }
+            else
+            {
+                if( !fastPath && icc ) icc->RunHalf( nullptr, (uint16_t*)buf.data(), (size_t)width * n );
+                FixAlpha( (half_float::half*)buf.data(), (size_t)width * n );
+                sink.Push( buf.data(), n );
+            }
         }
+        flushPending();
 
         sink.Finish();
 

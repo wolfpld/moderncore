@@ -22,6 +22,7 @@ public:
     bool RunToHalf( TaskDispatch* td, const uint8_t* input, uint16_t* output, size_t pixels ) const;
     bool RunFloat( TaskDispatch* td, const float* input, float* output, size_t pixels ) const;
     bool RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const;
+    bool QueueHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const;
 
     bool PrepareCoded( int bits );
     bool RunCodedToU8( TaskDispatch* td, const float* input, uint8_t* output, size_t pixels ) const;

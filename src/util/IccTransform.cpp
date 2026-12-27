@@ -106,6 +106,31 @@ bool IccTransform::RunFloat( TaskDispatch* td, const float* input, float* output
 
 bool IccTransform::RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const
 {
-    if( m_fast.RunHalf( td, data, pixels ) ) return true;
-    return RunLcms( halfToHalf, td, data, data, pixels, 8, 8 );
+    if( !QueueHalf( td, data, pixels ) ) return false;
+    if( td ) td->Sync();
+    return true;
+}
+
+bool IccTransform::QueueHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const
+{
+    if( m_fast.QueueHalf( td, data, pixels ) ) return true;
+
+    auto transform = m_transforms[halfToHalf];
+    if( !transform ) return false;
+    if( !td )
+    {
+        cmsDoTransform( transform, data, data, pixels );
+        return true;
+    }
+    auto size = pixels;
+    while( size > 0 )
+    {
+        const auto chunk = std::min<size_t>( size, 256 * 1024 );
+        td->Queue( [transform, data, chunk] {
+            cmsDoTransform( transform, data, data, (cmsUInt32Number)chunk );
+        } );
+        data += chunk * 4;
+        size -= chunk;
+    }
+    return true;
 }

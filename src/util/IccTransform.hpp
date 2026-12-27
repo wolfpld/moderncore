@@ -26,6 +26,7 @@ public:
     [[nodiscard]] bool SupportsDirectHalf() const { return static_cast<bool>( m_fast ); }
     bool RunFloat( TaskDispatch* td, const float* input, float* output, size_t pixels ) const;
     bool RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const;
+    bool QueueHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const;
 
     bool PrepareCodedInput( int bits ) { return m_fast.PrepareCodedInput( bits ); }
     bool RunCodedInput( TaskDispatch* td, const void* input, int bits, float* output, size_t pixels ) const

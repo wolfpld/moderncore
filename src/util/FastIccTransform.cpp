@@ -762,6 +762,13 @@ bool FastIccTransform::RunFloat( TaskDispatch* td, const float* input, float* ou
 
 bool FastIccTransform::RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const
 {
+    if( !QueueHalf( td, data, pixels ) ) return false;
+    if( td ) td->Sync();
+    return true;
+}
+
+bool FastIccTransform::QueueHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const
+{
     if( !SupportsFloat() ) return false;
 
     if( !td )
@@ -780,7 +787,6 @@ bool FastIccTransform::RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels 
             data += chunk * 4;
             size -= chunk;
         }
-        td->Sync();
     }
     return true;
 }

@@ -1523,9 +1523,15 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
 
             const size_t px = size_t( width ) * n;
             float* f = floatChunk.get();
+            half_float::half* halfDst = sink ? reinterpret_cast<half_float::half*>( halfChunk.get() ) : outBitmap->Data() + (size_t)row * width * 4;
+            bool halfDone = false;
             if( !m_cmyk )
             {
-                if( !icc->Run( m_td, chunkBuf.data(), f, px ) )
+                if( !gainPlane && !altIcc && icc->RunToHalf( m_td, chunkBuf.data(), reinterpret_cast<uint16_t*>( halfDst ), px ) )
+                {
+                    halfDone = true;
+                }
+                else if( !icc->Run( m_td, chunkBuf.data(), f, px ) )
                 {
                     mclog( LogLevel::Error, "JPEG: Failed to create color transform" );
                     jpeg_abort( (j_common_ptr)m_cinfo );
@@ -1542,27 +1548,29 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
                 CmsTransform( m_td, srgbToHdr.get(), chunkBuf.data(), f, px );
             }
 
-            if( gainPlane )
+            if( !halfDone )
             {
-                if( gainGray ) ApplyGainMapGray( f, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
-                else ApplyGainMap( f, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
-            }
-            if( m_cmyk && !gainPlane ) SetOpaqueAlpha( f, px );
-            if( altIcc && !altFailed )
-            {
-                if( !altIcc->RunFloat( m_td, f, f, px ) )
+                if( gainPlane )
                 {
-                    if( !altWarned )
-                    {
-                        mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
-                        altWarned = true;
-                    }
-                    altFailed = true;
+                    if( gainGray ) ApplyGainMapGray( f, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
+                    else ApplyGainMap( f, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
                 }
-            }
+                if( m_cmyk && !gainPlane ) SetOpaqueAlpha( f, px );
+                if( altIcc && !altFailed )
+                {
+                    if( !altIcc->RunFloat( m_td, f, f, px ) )
+                    {
+                        if( !altWarned )
+                        {
+                            mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
+                            altWarned = true;
+                        }
+                        altFailed = true;
+                    }
+                }
 
-            half_float::half* halfDst = sink ? reinterpret_cast<half_float::half*>( halfChunk.get() ) : outBitmap->Data() + (size_t)row * width * 4;
-            ConvertToHalf( m_td, f, halfDst, px * 4 );
+                ConvertToHalf( m_td, f, halfDst, px * 4 );
+            }
             if( sink ) sink->Push( halfChunk.get(), n );
             row += n;
         }

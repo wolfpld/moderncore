@@ -759,6 +759,7 @@ if(BUILD_TESTS)
     if(BUILD_IV)
         set(IV_TESTS_SRC
             src/tools/iv/TilePack.cpp
+            tests/iv/Orientation.cpp
             tests/iv/TilePack.cpp
         )
         add_executable(iv_tests ${IV_TESTS_SRC})

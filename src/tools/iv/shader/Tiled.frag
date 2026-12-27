@@ -8,13 +8,13 @@ layout(binding = 1) uniform sampler2D lowerTex[4];
 
 layout(push_constant) uniform PushFs
 {
-    layout(offset = 40) float div;
-    layout(offset = 44) float mixF;
-    layout(offset = 48) uint mode;
-    layout(offset = 56) vec2 ratioXY;
-    layout(offset = 64) vec2 baseTilePx;
-    layout(offset = 72) vec2 l0Px;
-    layout(offset = 80) vec2 lThreshold;
+    layout(offset = 48) float div;
+    layout(offset = 52) float mixF;
+    layout(offset = 56) uint mode;
+    layout(offset = 64) vec2 ratioXY;
+    layout(offset = 72) vec2 baseTilePx;
+    layout(offset = 80) vec2 l0Px;
+    layout(offset = 88) vec2 lThreshold;
 } fs;
 
 #include "TiledSample.h"

@@ -49,6 +49,7 @@ public:
         std::vector<std::shared_ptr<VlkFence>> chunkedFences;
         uint32_t chunkedWidth = 0;
         uint32_t chunkedHeight = 0;
+        int chunkedOrientation = 0;
     };
 
     using Callback = void (*)(void *, int64_t, Result, ReturnData);

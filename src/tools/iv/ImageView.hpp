@@ -58,8 +58,8 @@ public:
     std::shared_ptr<ImageModel> ReplaceAnimation( std::shared_ptr<BitmapAnim> anim, TaskDispatch& td, uint64_t expectedGeneration = anyGeneration ); // call with no lock
     bool AdvanceAnimation();                                                                                            // call with lock
     [[nodiscard]] uint32_t AnimationDelayMs() const;                                                                    // call with lock
-    void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap );               // call with no lock
-    std::shared_ptr<ImageModel> SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height, bool newBitmap = true );
+    void SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, int orientation, bool newBitmap ); // call with no lock
+    std::shared_ptr<ImageModel> SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height, int orientation, bool newBitmap = true );
 
     [[nodiscard]] std::function<std::unique_ptr<TextureChunkSink>()> ChunkSinkFactory();
     std::shared_ptr<ImageModel> GetImage();
@@ -140,6 +140,7 @@ private:
 
     VkExtent2D m_extent;
     VkExtent2D m_bitmapExtent;
+    int m_orientation = 1;
 
     Vector2<float> m_imgOrigin;
     float m_imgScale;

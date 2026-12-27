@@ -27,6 +27,7 @@ public:
         std::vector<std::shared_ptr<VlkFence>> fences;
         uint32_t width = 0;
         uint32_t height = 0;
+        int orientation = 0;
     };
 
     Taken Take();

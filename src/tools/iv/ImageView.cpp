@@ -6,6 +6,7 @@
 
 #include "ImageView.hpp"
 #include "ChunkSink.hpp"
+#include "Orientation.hpp"
 #include "TextureFormats.hpp"
 #include "Selection.hpp"
 #include "util/Bitmap.hpp"
@@ -358,17 +359,21 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>&
             mclog( LogLevel::Debug, "Stale image update dropped (model changed during rebuild)" );
             return {};
         }
+        const int orientation = Orientation::Normalize( bitmap->Orientation() );
+        const uint32_t displayW = Orientation::DisplayWidth( bitmap->Width(), bitmap->Height(), orientation );
+        const uint32_t displayH = Orientation::DisplayHeight( bitmap->Width(), bitmap->Height(), orientation );
         Cleanup();
         m_tiled = std::move( tiled );
+        m_orientation = orientation;
         if( m_renderFormat != buildFormat ) m_tiled->FormatChange( m_renderFormat );
         if( newBitmap )
         {
-            m_bitmapExtent = { bitmap->Width(), bitmap->Height() };
+            m_bitmapExtent = { displayW, displayH };
             FitToExtent( m_extent );
         }
         else
         {
-            CheckPanic( m_bitmapExtent.width == bitmap->Width() && m_bitmapExtent.height == bitmap->Height(), "Bitmap size changed, but newBitmap is false" );
+            CheckPanic( m_bitmapExtent.width == displayW && m_bitmapExtent.height == displayH, "Bitmap size changed, but newBitmap is false" );
             UpdateVertexBuffer();
         }
         return m_tiled;
@@ -378,7 +383,7 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<Bitmap>&
     auto texture = std::make_shared<Texture>( *m_device, *bitmap, SdrFormat, true, texFences, &td, m_mipGen.get() );
     for( auto& fence : texFences ) fence->Wait();
 
-    SetTexture( texture, bitmap->Width(), bitmap->Height(), newBitmap );
+    SetTexture( texture, bitmap->Width(), bitmap->Height(), Orientation::Normalize( bitmap->Orientation() ), newBitmap );
     return texture;
 }
 
@@ -410,17 +415,21 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHd
             mclog( LogLevel::Debug, "Stale image update dropped (model changed during rebuild)" );
             return {};
         }
+        const int orientation = Orientation::Normalize( bitmap->Orientation() );
+        const uint32_t displayW = Orientation::DisplayWidth( bitmap->Width(), bitmap->Height(), orientation );
+        const uint32_t displayH = Orientation::DisplayHeight( bitmap->Width(), bitmap->Height(), orientation );
         Cleanup();
         m_tiled = std::move( tiled );
+        m_orientation = orientation;
         if( m_renderFormat != buildFormat ) m_tiled->FormatChange( m_renderFormat );
         if( newBitmap )
         {
-            m_bitmapExtent = { bitmap->Width(), bitmap->Height() };
+            m_bitmapExtent = { displayW, displayH };
             FitToExtent( m_extent );
         }
         else
         {
-            CheckPanic( m_bitmapExtent.width == bitmap->Width() && m_bitmapExtent.height == bitmap->Height(), "Bitmap size changed, but newBitmap is false" );
+            CheckPanic( m_bitmapExtent.width == displayW && m_bitmapExtent.height == displayH, "Bitmap size changed, but newBitmap is false" );
             UpdateVertexBuffer();
         }
         return m_tiled;
@@ -430,7 +439,7 @@ std::shared_ptr<ImageModel> ImageView::SetBitmap( const std::shared_ptr<BitmapHd
     auto texture = std::make_shared<Texture>( *m_device, *bitmap, HdrFormat, true, texFences, &td, m_mipGen.get() );
     for( auto& fence : texFences ) fence->Wait();
 
-    SetTexture( texture, bitmap->Width(), bitmap->Height(), newBitmap );
+    SetTexture( texture, bitmap->Width(), bitmap->Height(), Orientation::Normalize( bitmap->Orientation() ), newBitmap );
     return texture;
 }
 
@@ -483,20 +492,25 @@ std::shared_ptr<ImageModel> ImageView::SetAnimation( std::shared_ptr<BitmapAnim>
     auto animation = BuildAnimation( *anim, td, width, height );
     if( !animation ) return {};
 
+    const int orientation = Orientation::Normalize( first.bmp->Orientation() );
+    const uint32_t displayW = Orientation::DisplayWidth( width, height, orientation );
+    const uint32_t displayH = Orientation::DisplayHeight( width, height, orientation );
+
     m_selection.AbortDrag();
     std::lock_guard lock( m_lock );
     Cleanup();
 
+    m_orientation = orientation;
     m_anim = std::move( animation );
     m_imageInfo.imageView = *m_anim->frames[0].texture;
     if( newBitmap )
     {
-        m_bitmapExtent = { width, height };
+        m_bitmapExtent = { displayW, displayH };
         FitToExtent( m_extent );
     }
     else
     {
-        CheckPanic( m_bitmapExtent.width == width && m_bitmapExtent.height == height, "Bitmap size changed, but newBitmap is false" );
+        CheckPanic( m_bitmapExtent.width == displayW && m_bitmapExtent.height == displayH, "Bitmap size changed, but newBitmap is false" );
         UpdateVertexBuffer();
     }
     return m_anim->frames[0].texture;
@@ -513,8 +527,13 @@ std::shared_ptr<ImageModel> ImageView::ReplaceAnimation( std::shared_ptr<BitmapA
 
     const auto& first = anim->GetFrame( 0 );
     if( !first.bmp ) return {};
+    const uint32_t width = first.bmp->Width();
+    const uint32_t height = first.bmp->Height();
+    if( width == 0 || height == 0 ) return {};
+    const int orientation = Orientation::Normalize( first.bmp->Orientation() );
+    const uint32_t displayW = Orientation::DisplayWidth( width, height, orientation );
+    const uint32_t displayH = Orientation::DisplayHeight( width, height, orientation );
 
-    uint32_t width, height;
     {
         std::lock_guard lock( m_lock );
         if( expectedGeneration != anyGeneration && expectedGeneration != m_generation )
@@ -522,11 +541,9 @@ std::shared_ptr<ImageModel> ImageView::ReplaceAnimation( std::shared_ptr<BitmapA
             mclog( LogLevel::Debug, "Stale animation update dropped (model changed since selection)" );
             return {};
         }
-        width = m_bitmapExtent.width;
-        height = m_bitmapExtent.height;
+        if( m_bitmapExtent.width != displayW || m_bitmapExtent.height != displayH ) return {};
     }
 
-    if( first.bmp->Width() != width || first.bmp->Height() != height ) return {};
     if( m_forceTiled ) return {};
 
     const uint64_t frameBytes = uint64_t( width ) * height * 4 * 4 / 3;
@@ -541,10 +558,11 @@ std::shared_ptr<ImageModel> ImageView::ReplaceAnimation( std::shared_ptr<BitmapA
 
     std::lock_guard lock( m_lock );
     if( expectedGeneration != anyGeneration && expectedGeneration != m_generation ) return {};
-    if( m_bitmapExtent.width != width || m_bitmapExtent.height != height ) return {};
+    if( m_bitmapExtent.width != displayW || m_bitmapExtent.height != displayH ) return {};
 
     const uint32_t current = m_anim ? m_anim->current : 0;
     Cleanup();
+    m_orientation = orientation;
     m_anim = std::move( animation );
     m_anim->current = current % m_anim->frames.size();
     m_imageInfo.imageView = *m_anim->frames[m_anim->current].texture;
@@ -570,11 +588,11 @@ uint32_t ImageView::AnimationDelayMs() const
     return std::max<uint32_t>( 1, uint32_t( ( uint64_t( delayUs ) + 999 ) / 1000 ) );
 }
 
-std::shared_ptr<ImageModel> ImageView::SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height, bool newBitmap )
+std::shared_ptr<ImageModel> ImageView::SetChunked( std::shared_ptr<Texture> texture, std::vector<std::shared_ptr<VlkFence>> fences, uint32_t width, uint32_t height, int orientation, bool newBitmap )
 {
     m_selection.AbortDrag();
     for( auto& fence : fences ) fence->Wait();
-    SetTexture( std::move( texture ), width, height, newBitmap );
+    SetTexture( std::move( texture ), width, height, orientation, newBitmap );
     return GetImage();
 }
 
@@ -593,7 +611,7 @@ std::function<std::unique_ptr<TextureChunkSink>()> ImageView::ChunkSinkFactory()
     return [device, mipGen, maxDim] { return std::make_unique<TextureChunkSink>( *device, mipGen, maxDim ); };
 }
 
-void ImageView::SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, bool newBitmap )
+void ImageView::SetTexture( std::shared_ptr<Texture> texture, uint32_t width, uint32_t height, int orientation, bool newBitmap )
 {
     std::lock_guard lock( m_lock );
     Cleanup();
@@ -601,14 +619,19 @@ void ImageView::SetTexture( std::shared_ptr<Texture> texture, uint32_t width, ui
     std::swap( m_texture, texture );
     m_imageInfo.imageView = *m_texture;
 
+    orientation = Orientation::Normalize( orientation );
+    m_orientation = orientation;
+    const uint32_t displayW = Orientation::DisplayWidth( width, height, orientation );
+    const uint32_t displayH = Orientation::DisplayHeight( width, height, orientation );
+
     if( newBitmap )
     {
-        m_bitmapExtent = { width, height };
+        m_bitmapExtent = { displayW, displayH };
         FitToExtent( m_extent );
     }
     else
     {
-        CheckPanic( m_bitmapExtent.width == width && m_bitmapExtent.height == height, "Bitmap size changed, but newBitmap is false" );
+        CheckPanic( m_bitmapExtent.width == displayW && m_bitmapExtent.height == displayH, "Bitmap size changed, but newBitmap is false" );
         UpdateVertexBuffer();
     }
 }
@@ -905,11 +928,17 @@ std::array<ImageView::Vertex, 4> ImageView::SetupVertexBuffer() const
     float x1 = std::round( x0 + m_bitmapExtent.width * m_imgScale );
     float y1 = std::round( y0 + m_bitmapExtent.height * m_imgScale );
 
+    float u0x, u0y, u1x, u1y, u2x, u2y, u3x, u3y;
+    Orientation::MapUv( m_orientation, 0, 0, u0x, u0y );
+    Orientation::MapUv( m_orientation, 1, 0, u1x, u1y );
+    Orientation::MapUv( m_orientation, 1, 1, u2x, u2y );
+    Orientation::MapUv( m_orientation, 0, 1, u3x, u3y );
+
     return { {
-        { x0, y0, 0, 0 },
-        { x1, y0, 1, 0 },
-        { x1, y1, 1, 1 },
-        { x0, y1, 0, 1 }
+        { x0, y0, u0x, u0y },
+        { x1, y0, u1x, u1y },
+        { x1, y1, u2x, u2y },
+        { x0, y1, u3x, u3y }
     } };
 }
 

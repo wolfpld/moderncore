@@ -109,6 +109,7 @@ private:
 
     VkFormat m_format;
     uint32_t m_bppTexture;
+    int m_orientation = 1;
 
     std::vector<uint32_t> m_w;
     std::vector<uint32_t> m_h;

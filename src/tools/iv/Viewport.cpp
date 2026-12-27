@@ -1342,7 +1342,7 @@ void Viewport::ImageHandler( int64_t id, ImageProvider::Result result, const Ima
 
         if( data.chunked )
         {
-            m_view->SetChunked( data.chunked, data.chunkedFences, data.chunkedWidth, data.chunkedHeight, newBitmap );
+            m_view->SetChunked( data.chunked, data.chunkedFences, data.chunkedWidth, data.chunkedHeight, data.chunkedOrientation, newBitmap );
             width = data.chunkedWidth;
             height = data.chunkedHeight;
             m_window->EnableHdr( data.chunked->Format() == HdrFormat );

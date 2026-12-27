@@ -8,6 +8,7 @@
 
 #include "TiledImage.hpp"
 
+#include "Orientation.hpp"
 #include "vulkan/ext/ImageSync.hpp"
 #include "PyramidBuilder.hpp"
 #include "TilePack.hpp"
@@ -39,6 +40,8 @@
 
 namespace
 {
+// Push constant layouts mirror the offsets in Tiled.vert and Tiled.frag/TiledPq.frag.
+// VsPush is padded to 48 bytes so FsPush stays 8-byte aligned.
 struct VsPush
 {
     float screenX;
@@ -51,6 +54,8 @@ struct VsPush
     float uv0y;
     float uv1x;
     float uv1y;
+    uint32_t orientation;
+    uint32_t pad;
 };
 
 struct FsPush
@@ -86,6 +91,7 @@ TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::sha
     , m_sdr( bitmap )
     , m_format( format )
     , m_bppTexture( 4 )
+    , m_orientation( Orientation::Normalize( bitmap->Orientation() ) )
     , m_budget( budgetBytes )
 {
     CheckPanic( format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM, "Unexpected SDR tiled format" );
@@ -102,6 +108,7 @@ TiledImage::TiledImage( VlkDevice& device, GarbageChute& garbage, const std::sha
     , m_hdr( bitmap )
     , m_format( format )
     , m_bppTexture( 8 )
+    , m_orientation( Orientation::Normalize( bitmap->Orientation() ) )
     , m_budget( budgetBytes )
 {
     CheckPanic( format == VK_FORMAT_R16G16B16A16_SFLOAT, "Unexpected HDR tiled format" );
@@ -632,10 +639,12 @@ void TiledImage::Prepare( const Vector2<float>& origin, float scale, const VkExt
     const uint32_t k = uint32_t( std::floor( lambda ) );
     const float f = lambda - float( k );
 
-    const float vx0 = std::clamp( -origin.x / scale, 0.0f, float( m_w[0] ) );
-    const float vx1 = std::clamp( ( float( extent.width ) - origin.x ) / scale, 0.0f, float( m_w[0] ) );
-    const float vy0 = std::clamp( -origin.y / scale, 0.0f, float( m_h[0] ) );
-    const float vy1 = std::clamp( ( float( extent.height ) - origin.y ) / scale, 0.0f, float( m_h[0] ) );
+    const uint32_t displayW0 = Orientation::DisplayWidth( m_w[0], m_h[0], m_orientation );
+    const uint32_t displayH0 = Orientation::DisplayHeight( m_w[0], m_h[0], m_orientation );
+    const float vx0 = std::clamp( -origin.x / scale, 0.0f, float( displayW0 ) );
+    const float vx1 = std::clamp( ( float( extent.width ) - origin.x ) / scale, 0.0f, float( displayW0 ) );
+    const float vy0 = std::clamp( -origin.y / scale, 0.0f, float( displayH0 ) );
+    const float vy1 = std::clamp( ( float( extent.height ) - origin.y ) / scale, 0.0f, float( displayH0 ) );
 
     if( vx0 >= vx1 || vy0 >= vy1 )
     {
@@ -646,10 +655,13 @@ void TiledImage::Prepare( const Vector2<float>& origin, float scale, const VkExt
         return;
     }
 
-    const float nx0 = vx0 / float( m_w[0] );
-    const float nx1 = vx1 / float( m_w[0] );
-    const float ny0 = vy0 / float( m_h[0] );
-    const float ny1 = vy1 / float( m_h[0] );
+    float sx0, sy0, sx1, sy1;
+    Orientation::MapRect( Orientation::Inverse( m_orientation ), float( displayW0 ), float( displayH0 ), vx0, vy0, vx1, vy1, sx0, sy0, sx1, sy1 );
+
+    const float nx0 = sx0 / float( m_w[0] );
+    const float nx1 = sx1 / float( m_w[0] );
+    const float ny0 = sy0 / float( m_h[0] );
+    const float ny1 = sy1 / float( m_h[0] );
 
     const uint32_t tx0 = uint32_t( nx0 * m_w[k] ) / tileSize;
     const uint32_t tx1 = std::min( uint32_t( nx1 * m_w[k] ) / tileSize + 1, m_tilesX[k] );
@@ -754,10 +766,16 @@ void TiledImage::Render( VlkCommandBuffer& cmdbuf, const VkExtent2D& extent, con
     vkCmdBindIndexBuffer( cmdbuf, *m_indexBuffer, 0, VK_INDEX_TYPE_UINT16 );
 
     const uint32_t k = m_baseLevel;
+    const uint32_t displayW0 = Orientation::DisplayWidth( m_w[0], m_h[0], m_orientation );
+    const uint32_t displayH0 = Orientation::DisplayHeight( m_w[0], m_h[0], m_orientation );
+    const uint32_t levelW = m_w[k];
+    const uint32_t levelH = m_h[k];
+    const uint32_t displayW = Orientation::DisplayWidth( levelW, levelH, m_orientation );
+    const uint32_t displayH = Orientation::DisplayHeight( levelW, levelH, m_orientation );
     const float x0g = std::floor( origin.x );
     const float y0g = std::floor( origin.y );
-    const float x1g = std::round( x0g + float( m_w[0] ) * scale );
-    const float y1g = std::round( y0g + float( m_h[0] ) * scale );
+    const float x1g = std::round( x0g + float( displayW0 ) * scale );
+    const float y1g = std::round( y0g + float( displayH0 ) * scale );
     const float ratioX = k + 1 < m_levels ? float( m_w[k + 1] ) / float( m_w[k] ) : 0.0f;
     const float ratioY = k + 1 < m_levels ? float( m_h[k + 1] ) / float( m_h[k] ) : 0.0f;
 
@@ -786,20 +804,25 @@ void TiledImage::Render( VlkCommandBuffer& cmdbuf, const VkExtent2D& extent, con
 
         const uint32_t tx0 = item.tx * tileSize;
         const uint32_t ty0 = item.ty * tileSize;
-        const uint32_t tx1 = std::min( tx0 + tileSize, m_w[k] );
-        const uint32_t ty1 = std::min( ty0 + tileSize, m_h[k] );
+        const uint32_t tx1 = std::min( tx0 + tileSize, levelW );
+        const uint32_t ty1 = std::min( ty0 + tileSize, levelH );
+
+        float dx0, dy0, dx1, dy1;
+        Orientation::MapRect( m_orientation, float( levelW ), float( levelH ), float( tx0 ), float( ty0 ), float( tx1 ), float( ty1 ), dx0, dy0, dx1, dy1 );
 
         VsPush vs = {
             .screenX = float( extent.width ),
             .screenY = float( extent.height ),
-            .sx0 = MixEdge( x0g, x1g, float( tx0 ) / float( m_w[k] ) ),
-            .sy0 = MixEdge( y0g, y1g, float( ty0 ) / float( m_h[k] ) ),
-            .sx1 = MixEdge( x0g, x1g, float( tx1 ) / float( m_w[k] ) ),
-            .sy1 = MixEdge( y0g, y1g, float( ty1 ) / float( m_h[k] ) ),
+            .sx0 = MixEdge( x0g, x1g, dx0 / float( displayW ) ),
+            .sy0 = MixEdge( y0g, y1g, dy0 / float( displayH ) ),
+            .sx1 = MixEdge( x0g, x1g, dx1 / float( displayW ) ),
+            .sy1 = MixEdge( y0g, y1g, dy1 / float( displayH ) ),
             .uv0x = float( tileHalo ) / float( tilePitch ),
             .uv0y = float( tileHalo ) / float( tilePitch ),
             .uv1x = ( float( tx1 - tx0 ) + float( tileHalo ) ) / float( tilePitch ),
-            .uv1y = ( float( ty1 - ty0 ) + float( tileHalo ) ) / float( tilePitch )
+            .uv1y = ( float( ty1 - ty0 ) + float( tileHalo ) ) / float( tilePitch ),
+            .orientation = uint32_t( m_orientation ),
+            .pad = 0u
         };
         vkCmdPushConstants( cmdbuf, *m_drawPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( vs ), &vs );
 

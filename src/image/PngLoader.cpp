@@ -604,7 +604,7 @@ std::unique_ptr<BitmapAnim> PngLoader::LoadAnim()
         auto out = std::make_shared<Bitmap>( info.width, info.height, orientation );
         memcpy( out->Data(), canvas.data(), canvasSize );
         // EXIF orientation applies to the composed canvas, not individual APNG frame rectangles.
-        if( orientation > 1 ) out->NormalizeOrientation();
+        // Frames keep stored pixels and carry the orientation tag.
 
         const uint32_t den = frame.delayDen == 0 ? 100 : frame.delayDen;
         const uint64_t delayUs64 = uint64_t( frame.delayNum ) * 1000000ull / den;

@@ -522,6 +522,10 @@ int main( int argc, char** argv )
         {
             mclog( LogLevel::Info, "Animated image with %zu frames", anim->FrameCount() );
             anim->NormalizeSize();
+            for( size_t i = 0; i < anim->FrameCount(); i++ )
+            {
+                anim->GetFrame( i ).bmp->NormalizeOrientation();
+            }
         }
         else if( bitmap )
         {

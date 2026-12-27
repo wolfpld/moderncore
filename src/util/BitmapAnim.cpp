@@ -9,6 +9,7 @@
 
 #include "BitmapAnim.hpp"
 #include "Logs.hpp"
+#include "PngExif.hpp"
 
 namespace
 {
@@ -192,6 +193,14 @@ bool BitmapAnim::SaveApng( int fd, int compression ) const
     ihdr[11] = 0;
     ihdr[12] = 0;
     if( !WriteChunk( fd, "IHDR", ihdr, sizeof( ihdr ) ) ) return false;
+
+    const int orientation = first->Orientation();
+    if( orientation > 1 && orientation <= 8 )
+    {
+        uint8_t exif[ExifOrientationSize];
+        BuildExifOrientation( orientation, exif );
+        if( !WriteChunk( fd, "eXIf", exif, sizeof( exif ) ) ) return false;
+    }
 
     uint8_t actl[8];
     WriteBE32( actl, uint32_t( m_frames.size() ) );

@@ -1262,7 +1262,7 @@ TEST_CASE( "Streaming decode matches pre-streaming golden digests", "[rowsink][g
         REQUIRE( loader );
         RecordingSink sink( true );
         REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT709 ) );
-        CHECK( sink.m_counts.size() == 38 );
+        CHECK( sink.m_counts.size() == 10 );
         CHECK( Crc32( sink.m_pixels ) == 0x0d9d6605u );
     }
     SECTION( "tiff strip 1024x300" )

@@ -935,7 +935,7 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
         if( orientation ) mclog( LogLevel::Info, "PNG orientation: %d", orientation );
 
         const size_t rowBytes = png_get_rowbytes( ctx.png, ctx.info );
-        const png_uint_32 chunkRows = std::clamp( 16384 / width, 1u, height );
+        const png_uint_32 chunkRows = std::clamp( 65536 / width, 1u, height );
 
         if( !sink.Begin( width, height, colorspace, orientation, true ) )
         {

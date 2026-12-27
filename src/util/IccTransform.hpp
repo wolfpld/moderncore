@@ -23,6 +23,7 @@ public:
     {
         return m_fast.RunToHalf( td, input, output, pixels );
     }
+    [[nodiscard]] bool SupportsDirectHalf() const { return static_cast<bool>( m_fast ); }
     bool RunFloat( TaskDispatch* td, const float* input, float* output, size_t pixels ) const;
     bool RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const;
 

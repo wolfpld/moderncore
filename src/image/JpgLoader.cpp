@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <arpa/inet.h>
+#include <atomic>
 #include <stdio.h>
 #include <jpeglib.h>
 #include <lcms2.h>
@@ -1622,17 +1623,21 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     constexpr size_t targetPixels = size_t( 2 ) * 1024 * 1024;
     const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( height, (uint32_t)( targetPixels / std::max<size_t>( width, 1 ) ) ) );
     const bool direct = m_cmyk || extensions;
+    const bool directHalf = !m_cmyk && !gainPlane && !altIcc && icc->SupportsDirectHalf();
+    const bool fusedGain = !m_cmyk && gainPlane && !altIcc;
+    const bool pipeline = m_td && ( directHalf || fusedGain );
 
-    std::vector<uint8_t> chunkBuf;
+    std::vector<uint8_t> chunkBufs[2];
     std::vector<JSAMPROW> rowPtrs;
     std::unique_ptr<uint8_t[]> rowBuf;
     std::unique_ptr<float[]> floatChunk;
     std::unique_ptr<uint16_t[]> halfChunk;
     try
     {
-        chunkBuf.resize( (size_t)width * 4 * chunkRows );
+        chunkBufs[0].resize( (size_t)width * 4 * chunkRows );
+        if( pipeline ) chunkBufs[1].resize( (size_t)width * 4 * chunkRows );
         rowPtrs.resize( chunkRows );
-        floatChunk.reset( PixelAlloc<float>( width, chunkRows, 4 ) );
+        if( !directHalf && !fusedGain ) floatChunk.reset( PixelAlloc<float>( width, chunkRows, 4 ) );
         if( !direct ) rowBuf.reset( new uint8_t[(size_t)width * 4 + 1] );
         if( sink ) halfChunk.reset( new uint16_t[(size_t)width * chunkRows * 4] );
     }
@@ -1649,6 +1654,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         jerr.pub.error_exit = []( j_common_ptr cinfo ) { longjmp( ((JpgErrorMgr*)cinfo->err)->setjmp_buffer, 1 ); };
         if( setjmp( jerr.setjmp_buffer ) )
         {
+            if( m_td ) m_td->Sync();
             m_cinfo->err->output_message( (j_common_ptr)m_cinfo );
             jpeg_abort( (j_common_ptr)m_cinfo );
             return false;
@@ -1665,74 +1671,173 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         bool altWarned = false;
         uint32_t row = 0;
 
+        constexpr size_t slicePixels = 16 * 1024;
+        std::atomic<bool> chunkFailed{ false };
+        int slot = 0;
+        bool pending = false;
+        uint32_t pendingRows = 0;
+
+        auto failTransform = [&]() {
+            mclog( LogLevel::Error, "JPEG: Failed to create color transform" );
+            jpeg_abort( (j_common_ptr)m_cinfo );
+            return false;
+        };
+
+        auto syncPending = [&]() {
+            if( !pending ) return true;
+            m_td->Sync();
+            pending = false;
+            if( chunkFailed.load( std::memory_order_relaxed ) ) return false;
+            if( sink ) sink->Push( halfChunk.get(), pendingRows );
+            return true;
+        };
+
+        auto queueDirectHalf = [&]( const uint8_t* src, half_float::half* dst, size_t px ) {
+            for( size_t off = 0; off < px; )
+            {
+                const size_t s = std::min( px - off, slicePixels );
+                const uint8_t* sp = src + off * 4;
+                auto* dp = reinterpret_cast<uint16_t*>( dst + off * 4 );
+                if( m_td ) m_td->Queue( [iccPtr = icc.get(), sp, dp, s] {
+                    iccPtr->RunToHalf( nullptr, sp, dp, s );
+                } );
+                else icc->RunToHalf( nullptr, sp, dp, s );
+                off += s;
+            }
+        };
+
+        auto queueFusedGain = [&]( uint8_t* src, half_float::half* dst, const half_float::half* gm, size_t px ) {
+            chunkFailed.store( false, std::memory_order_relaxed );
+            for( size_t off = 0; off < px; )
+            {
+                const size_t s = std::min( px - off, slicePixels );
+                uint8_t* sp = src + off * 4;
+                half_float::half* dp = dst + off * 4;
+                const half_float::half* gp = gm + ( gainGray ? off : off * 4 );
+                auto task = [iccPtr = icc.get(), sp, dp, gp, s, &ch, gray = gainGray, &chunkFailed] {
+                    // Offset by one float so the transform uses cached stores instead of streaming stores.
+                    alignas( 64 ) float scratch[slicePixels * 4 + 1];
+                    float* fp = scratch + 1;
+                    if( !iccPtr->Run( nullptr, sp, fp, s ) )
+                    {
+                        chunkFailed.store( true, std::memory_order_relaxed );
+                        return;
+                    }
+                    if( gray ) ApplyGainMapGrayChunk( dp, fp, gp, s, ch );
+                    else ApplyGainMapChunk( dp, fp, gp, s, ch );
+                };
+                if( m_td && pipeline ) m_td->Queue( std::move( task ) );
+                else
+                {
+                    task();
+                    if( chunkFailed.load( std::memory_order_relaxed ) ) return;
+                }
+                off += s;
+            }
+        };
+
         while( row < height )
         {
             const uint32_t want = std::min( chunkRows, height - row );
-            const uint32_t n = ReadJpegRows( m_cinfo, chunkBuf.data(), rowPtrs.data(), rowBuf.get(), width, want, direct, comps );
+            uint8_t* buf = chunkBufs[slot].data();
+            const uint32_t n = ReadJpegRows( m_cinfo, buf, rowPtrs.data(), rowBuf.get(), width, want, direct, comps );
             if( n == 0 ) break;
+            if( pipeline && !syncPending() ) return failTransform();
 
             const size_t px = size_t( width ) * n;
             float* f = floatChunk.get();
             half_float::half* halfDst = sink ? reinterpret_cast<half_float::half*>( halfChunk.get() ) : outBitmap->Data() + (size_t)row * width * 4;
-            bool halfDone = false;
-            if( !m_cmyk )
+            if( directHalf )
             {
-                if( !gainPlane && !altIcc && icc->RunToHalf( m_td, chunkBuf.data(), reinterpret_cast<uint16_t*>( halfDst ), px ) )
+                queueDirectHalf( buf, halfDst, px );
+                if( pipeline )
                 {
-                    halfDone = true;
+                    pending = true;
+                    pendingRows = n;
+                    slot ^= 1;
                 }
-                else if( !icc->Run( m_td, chunkBuf.data(), f, px ) )
+                else if( sink )
                 {
-                    mclog( LogLevel::Error, "JPEG: Failed to create color transform" );
-                    jpeg_abort( (j_common_ptr)m_cinfo );
-                    return false;
+                    sink->Push( halfChunk.get(), n );
                 }
             }
-            else if( cmykTransform )
+            else if( fusedGain )
             {
-                CmsTransform( m_td, cmykTransform.get(), chunkBuf.data(), f, px );
+                const half_float::half* gm = gainPlane.get() + ( gainGray ? (size_t)row * width : (size_t)row * width * 4 );
+                queueFusedGain( buf, halfDst, gm, px );
+                if( !pipeline && chunkFailed.load( std::memory_order_relaxed ) ) return failTransform();
+                if( pipeline )
+                {
+                    pending = true;
+                    pendingRows = n;
+                    slot ^= 1;
+                }
+                else if( sink )
+                {
+                    sink->Push( halfChunk.get(), n );
+                }
             }
             else
             {
-                CmsTransform( m_td, cmykToSrgb.get(), chunkBuf.data(), chunkBuf.data(), px );
-                CmsTransform( m_td, srgbToHdr.get(), chunkBuf.data(), f, px );
-            }
-
-            if( !halfDone )
-            {
-                if( gainPlane && !altIcc )
+                bool halfDone = false;
+                if( !m_cmyk )
                 {
-                    if( gainGray ) ApplyGainMapGray( halfDst, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
-                    else ApplyGainMap( halfDst, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
+                    if( !gainPlane && !altIcc && icc->RunToHalf( m_td, buf, reinterpret_cast<uint16_t*>( halfDst ), px ) )
+                    {
+                        halfDone = true;
+                    }
+                    else if( !icc->Run( m_td, buf, f, px ) )
+                    {
+                        return failTransform();
+                    }
+                }
+                else if( cmykTransform )
+                {
+                    CmsTransform( m_td, cmykTransform.get(), buf, f, px );
                 }
                 else
                 {
-                    if( gainPlane )
-                    {
-                        if( gainGray ) ApplyGainMapGray( f, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
-                        else ApplyGainMap( f, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
-                    }
-                    if( m_cmyk && !gainPlane ) SetOpaqueAlpha( f, px );
-                    if( altIcc && !altFailed )
-                    {
-                        if( !altIcc->RunFloat( m_td, f, f, px ) )
-                        {
-                            if( !altWarned )
-                            {
-                                mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
-                                altWarned = true;
-                            }
-                            altFailed = true;
-                        }
-                    }
-
-                    ConvertToHalf( m_td, f, halfDst, px * 4 );
+                    CmsTransform( m_td, cmykToSrgb.get(), buf, buf, px );
+                    CmsTransform( m_td, srgbToHdr.get(), buf, f, px );
                 }
+
+                if( !halfDone )
+                {
+                    if( gainPlane && !altIcc )
+                    {
+                        if( gainGray ) ApplyGainMapGray( halfDst, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
+                        else ApplyGainMap( halfDst, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
+                    }
+                    else
+                    {
+                        if( gainPlane )
+                        {
+                            if( gainGray ) ApplyGainMapGray( f, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
+                            else ApplyGainMap( f, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
+                        }
+                        if( m_cmyk && !gainPlane ) SetOpaqueAlpha( f, px );
+                        if( altIcc && !altFailed )
+                        {
+                            if( !altIcc->RunFloat( m_td, f, f, px ) )
+                            {
+                                if( !altWarned )
+                                {
+                                    mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
+                                    altWarned = true;
+                                }
+                                altFailed = true;
+                            }
+                        }
+
+                        ConvertToHalf( m_td, f, halfDst, px * 4 );
+                    }
+                }
+                if( sink ) sink->Push( halfChunk.get(), n );
             }
-            if( sink ) sink->Push( halfChunk.get(), n );
             row += n;
         }
 
+        if( pipeline && !syncPending() ) return failTransform();
         if( row != height )
         {
             jpeg_abort( (j_common_ptr)m_cinfo );

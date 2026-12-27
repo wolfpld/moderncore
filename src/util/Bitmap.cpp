@@ -11,6 +11,7 @@
 #include "Bitmap.hpp"
 #include "Panic.hpp"
 #include "PixelBytes.hpp"
+#include "PngExif.hpp"
 #include "TaskDispatch.hpp"
 
 #if defined __SSE2__
@@ -524,6 +525,12 @@ bool Bitmap::SavePng( int fd, int compression ) const
 
         png_set_IHDR( ctx.png, ctx.info, m_width, m_height, 8, PNG_COLOR_TYPE_RGB_ALPHA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE );
         png_set_sRGB( ctx.png, ctx.info, PNG_sRGB_INTENT_PERCEPTUAL );
+        if( m_orientation > 1 && m_orientation <= 8 )
+        {
+            uint8_t exif[ExifOrientationSize];
+            BuildExifOrientation( m_orientation, exif );
+            png_set_eXIf_1( ctx.png, ctx.info, uint32_t( sizeof( exif ) ), exif );
+        }
 
         png_write_info( ctx.png, ctx.info );
 

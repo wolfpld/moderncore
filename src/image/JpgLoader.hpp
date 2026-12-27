@@ -13,6 +13,7 @@ class FileWrapper;
 class TaskDispatch;
 namespace half_float { class half; }
 struct Channel;
+struct GainMapDecode;
 struct jpeg_decompress_struct;
 
 class JpgLoader : public ImageLoader
@@ -39,9 +40,12 @@ private:
     [[nodiscard]] const uint8_t* MappedData() const;
 
     std::unique_ptr<pugi::xml_document> LoadXmp( jpeg_decompress_struct* cinfo );
+    [[nodiscard]] bool ReadGainMapMeta( jpeg_decompress_struct* cinfo, Channel* ch );
+    [[nodiscard]] bool ProbeGainMap( uint32_t& gmW, uint32_t& gmH );
     [[nodiscard]] std::unique_ptr<Bitmap> LoadNoColorspace();
     [[nodiscard]] std::unique_ptr<Bitmap> DecodeSdrFull();
-    [[nodiscard]] std::unique_ptr<half_float::half[]> PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray );
+    [[nodiscard]] bool PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray, bool allowAsync,
+                                       std::unique_ptr<half_float::half[]>& plane, std::unique_ptr<GainMapDecode>& async );
     bool LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSink* sink );
 
     bool m_valid;

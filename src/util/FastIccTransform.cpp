@@ -694,7 +694,7 @@ bool FastIccTransform::Run( TaskDispatch* td, uint8_t* input, float* output, siz
         auto size = pixels;
         while( size > 0 )
         {
-            auto chunk = std::min<size_t>( size, 256 * 1024 );
+            auto chunk = std::min<size_t>( size, 128 * 1024 );
             td->Queue( [this, input, output, chunk] {
                 FastShaperRange( input, output, chunk, m_lut, m_mat );
             } );
@@ -747,7 +747,7 @@ bool FastIccTransform::RunFloat( TaskDispatch* td, const float* input, float* ou
         auto size = pixels;
         while( size > 0 )
         {
-            auto chunk = std::min<size_t>( size, 256 * 1024 );
+            auto chunk = std::min<size_t>( size, 128 * 1024 );
             td->Queue( [this, input, output, chunk] {
                 FloatRange( input, output, chunk, m_mat );
             } );

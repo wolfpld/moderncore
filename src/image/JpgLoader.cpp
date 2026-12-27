@@ -658,7 +658,7 @@ static void ApplyGainMap( Out* dst, const float* sdr, const half_float::half* gm
     }
     while( sz > 0 )
     {
-        auto chunk = std::min<size_t>( sz, 256 * 1024 );
+        auto chunk = std::min<size_t>( sz, 128 * 1024 );
         td->Queue( [dst, sdr, gm, chunk, ch] {
             ApplyGainMapChunk( dst, sdr, gm, chunk, ch );
         } );
@@ -828,7 +828,7 @@ static void ApplyGainMapGray( Out* dst, const float* sdr, const half_float::half
     }
     while( sz > 0 )
     {
-        auto chunk = std::min<size_t>( sz, 256 * 1024 );
+        auto chunk = std::min<size_t>( sz, 128 * 1024 );
         td->Queue( [dst, sdr, gm, chunk, ch] {
             ApplyGainMapGrayChunk( dst, sdr, gm, chunk, ch );
         } );

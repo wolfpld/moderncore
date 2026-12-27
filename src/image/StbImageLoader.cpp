@@ -83,15 +83,14 @@ std::unique_ptr<BitmapHdr> StbImageLoader::LoadHdr( Colorspace colorspace )
         auto profileIn = cmsCreateRGBProfile( &white709, &primaries709, linear3 );
         auto profileOut = cmsCreateRGBProfile( &white709, &primaries2020, linear3 );
         const IccTransform icc( profileIn, profileOut );
-        if( !icc.RunFloat( nullptr, data, data, px ) )
+        HalfConv::FloatToHalf( data, hdr->Data(), px * 4 );
+        if( !icc.RunHalf( nullptr, reinterpret_cast<uint16_t*>( hdr->Data() ), px ) )
         {
             Panic( "Failed to create colorspace transform!" );
         }
         cmsCloseProfile( profileIn );
         cmsCloseProfile( profileOut );
         cmsFreeToneCurve( linear );
-
-        HalfConv::FloatToHalf( data, hdr->Data(), px * 4 );
 
         auto ptr = hdr->Data() + 3;
         auto sz = w * h;

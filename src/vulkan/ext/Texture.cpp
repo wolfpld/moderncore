@@ -324,6 +324,7 @@ Texture::Texture( VlkDevice& device, const Bitmap& bitmap, VkFormat format, bool
     , m_width( bitmap.Width() )
     , m_height( bitmap.Height() )
     , m_hostImageCopy( device.UseHostImageCopy() )
+    , m_orientation( bitmap.Orientation() )
 {
     ZoneScoped;
 
@@ -358,6 +359,7 @@ Texture::Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, b
     , m_width( bitmap.Width() )
     , m_height( bitmap.Height() )
     , m_hostImageCopy( device.UseHostImageCopy() )
+    , m_orientation( bitmap.Orientation() )
 {
     ZoneScoped;
 
@@ -388,19 +390,20 @@ Texture::Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, b
     }
 }
 
-Texture::Texture( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, uint32_t bpp, uint32_t mipLevels, MipGen* mipGen )
+Texture::Texture( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, uint32_t bpp, uint32_t mipLevels, MipGen* mipGen, int orientation )
     : m_format( format )
     , m_width( width )
     , m_height( height )
     , m_bpp( bpp )
     , m_mipLevels( mipLevels )
     , m_chunkMipGen( mipGen )
+    , m_orientation( orientation )
 {
     m_image = std::make_shared<VlkImage>( device, GetImageCreateInfo( format, width, height, mipLevels, false, mipGen != nullptr ) );
     m_imageView = std::make_unique<VlkImageView>( device, GetImageViewCreateInfo( *m_image, format, mipLevels, mipGen != nullptr, false ) );
 }
 
-std::shared_ptr<Texture> Texture::BeginChunks( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, bool mips, MipGen* mipGen )
+std::shared_ptr<Texture> Texture::BeginChunks( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, bool mips, MipGen* mipGen, int orientation )
 {
     ZoneScoped;
 
@@ -417,7 +420,7 @@ std::shared_ptr<Texture> Texture::BeginChunks( VlkDevice& device, uint32_t width
     auto* gen = CullMipGen( device, mipGen, format, width, height, mipLevels, false );
     if( !gen ) return nullptr;
 
-    return std::shared_ptr<Texture>( new Texture( device, width, height, format, bpp, mipLevels, gen ) );
+    return std::shared_ptr<Texture>( new Texture( device, width, height, format, bpp, mipLevels, gen, orientation ) );
 }
 
 void Texture::PushChunk( VlkDevice& device, const void* rows, uint32_t y, uint32_t count )
@@ -448,7 +451,7 @@ std::shared_ptr<Bitmap> Texture::ReadbackSdr( VlkDevice& device ) const
 
     const auto bufSize = m_width * m_height * 4;
 
-    auto ret = std::make_shared<Bitmap>( m_width, m_height );
+    auto ret = std::make_shared<Bitmap>( m_width, m_height, m_orientation );
     if( m_hostImageCopy )
     {
         ReadbackHost( device, ret, *m_image );
@@ -469,7 +472,7 @@ std::shared_ptr<BitmapHdr> Texture::ReadbackHdr( VlkDevice& device ) const
 
     const auto bufSize = m_width * m_height * 8;
 
-    auto ret = std::make_shared<BitmapHdr>( m_width, m_height, Colorspace::BT2020 );
+    auto ret = std::make_shared<BitmapHdr>( m_width, m_height, Colorspace::BT2020, m_orientation );
     if( m_hostImageCopy )
     {
         ReadbackHost( device, ret, *m_image );

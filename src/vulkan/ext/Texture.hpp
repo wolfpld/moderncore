@@ -25,7 +25,7 @@ public:
     Texture( VlkDevice& device, const BitmapHdr& bitmap, VkFormat format, bool mips, std::vector<std::shared_ptr<VlkFence>>& fencesOut, TaskDispatch* td = nullptr, MipGen* mipGen = nullptr );
     NoCopy( Texture );
 
-    [[nodiscard]] static std::shared_ptr<Texture> BeginChunks( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, bool mips, MipGen* mipGen );
+    [[nodiscard]] static std::shared_ptr<Texture> BeginChunks( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, bool mips, MipGen* mipGen, int orientation = 0 );
     void PushChunk( VlkDevice& device, const void* rows, uint32_t y, uint32_t count );
     void FinishChunks( VlkDevice& device, std::vector<std::shared_ptr<VlkFence>>& fencesOut );
     [[nodiscard]] uint32_t RowsWritten() const { return m_rowsWritten; }
@@ -49,7 +49,7 @@ private:
     void ReadBarrierTx( VkCommandBuffer cmdbuf, uint32_t mipLevels, uint32_t trnQueue, uint32_t gfxQueue );
     void ReadBarrierGfx( VkCommandBuffer cmdbuf, uint32_t mipLevels, uint32_t trnQueue, uint32_t gfxQueue );
 
-    Texture( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, uint32_t bpp, uint32_t mipLevels, MipGen* mipGen );
+    Texture( VlkDevice& device, uint32_t width, uint32_t height, VkFormat format, uint32_t bpp, uint32_t mipLevels, MipGen* mipGen, int orientation );
 
     std::shared_ptr<VlkImage> m_image;
     std::unique_ptr<VlkImageView> m_imageView;
@@ -61,4 +61,5 @@ private:
     uint32_t m_rowsWritten = 0;
     bool m_hostImageCopy = false;
     MipGen* m_chunkMipGen = nullptr;
+    int m_orientation = 0;
 };

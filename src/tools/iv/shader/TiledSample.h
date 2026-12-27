@@ -5,34 +5,35 @@
 
 const float tilePitch = float( IV_TILE_PITCH );
 
-float jitterGate( sampler2D tex, vec2 gdx )
+float jitterGate( sampler2D tex, vec2 gdx, vec2 gdy )
 {
-    float texDelta = 1.0 / textureSize( tex, 0 ).x;
-    return min( 1.0, ( gdx.x - texDelta ) / ( texDelta * 0.25 ) );
+    vec2 texSize = vec2( textureSize( tex, 0 ) );
+    const float span = max( length( gdx * texSize ), length( gdy * texSize ) );
+    return clamp( ( span - 1.0 ) / 0.25, 0.0, 1.0 );
 }
 
 vec4 sampleLevelG( sampler2D tex, vec2 uv, vec2 gdx, vec2 gdy, float mul )
 {
     if( fs.mode == 1u )
     {
-        float dx = gdx.x;
-        float dy = gdy.y;
-
         const vec2 off = vec2( 0.125, 0.375 ) * mul;
 
         vec4 acc = vec4( 0.0 );
-        acc += textureGrad( tex, uv + vec2( dx * off.x,  dy * off.y ), gdx, gdy );
-        acc += textureGrad( tex, uv + vec2( -dx * off.x, -dy * off.y ), gdx, gdy );
-        acc += textureGrad( tex, uv + vec2( dx * off.y, -dy * off.x ), gdx, gdy );
-        acc += textureGrad( tex, uv + vec2( -dx * off.y, dy * off.x ), gdx, gdy );
+        acc += textureGrad( tex, uv + gdx * off.x + gdy * off.y, gdx, gdy );
+        acc += textureGrad( tex, uv - gdx * off.x - gdy * off.y, gdx, gdy );
+        acc += textureGrad( tex, uv + gdx * off.y - gdy * off.x, gdx, gdy );
+        acc += textureGrad( tex, uv - gdx * off.y + gdy * off.x, gdx, gdy );
         return acc * 0.25;
     }
     else if( fs.mode == 2u )
     {
         vec2 texSize = vec2( textureSize( tex, 0 ) );
-        vec2 delta = vec2(
-            gdx.x * texSize.x,
-            gdy.y * texSize.y
+        vec2 delta = max(
+            vec2(
+                length( vec2( gdx.x, gdy.x ) ) * texSize.x,
+                length( vec2( gdx.y, gdy.y ) ) * texSize.y
+            ),
+            vec2( 1.0e-5 )
         );
         vec2 coord = uv * texSize + 0.5;
         vec2 i = floor( coord );
@@ -70,7 +71,7 @@ vec4 sampleTiled( vec2 uv )
     vec2 gdx = vec2( dFdx( uv.x ), dFdx( uv.y ) );
     vec2 gdy = vec2( dFdy( uv.x ), dFdy( uv.y ) );
 
-    const float mul = fs.mode == 1u ? jitterGate( baseTex, gdx ) : 1.0;
+    const float mul = fs.mode == 1u ? jitterGate( baseTex, gdx, gdy ) : 1.0;
     vec4 color = sampleLevelG( baseTex, uv, gdx, gdy, mul );
     if( fs.mixF > 0.0 )
     {

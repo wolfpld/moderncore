@@ -12,18 +12,19 @@ layout(push_constant) uniform PushConstants {
 
 void main()
 {
-    float texDelta = 1.0 / textureSize( tex, 0 ).x;
-    float dx = dFdx(outTexCoord.x);
-    float dy = dFdy(outTexCoord.y);
+    vec2 texSize = vec2( textureSize( tex, 0 ) );
+    vec2 gdx = vec2( dFdx( outTexCoord.x ), dFdx( outTexCoord.y ) );
+    vec2 gdy = vec2( dFdy( outTexCoord.x ), dFdy( outTexCoord.y ) );
 
-    const float mul = min( 1.0, ( dx - texDelta ) / ( texDelta * 0.25 ) );
+    const float span = max( length( gdx * texSize ), length( gdy * texSize ) );
+    const float mul = clamp( ( span - 1.0 ) / 0.25, 0.0, 1.0 );
     const vec2 off = vec2( 0.125, 0.375 ) * mul;
 
-    vec4 acc = vec4(0.0);
-    acc += texture(tex, outTexCoord + vec2( dx * off.x,  dy * off.y));
-    acc += texture(tex, outTexCoord + vec2(-dx * off.x, -dy * off.y));
-    acc += texture(tex, outTexCoord + vec2( dx * off.y, -dy * off.x));
-    acc += texture(tex, outTexCoord + vec2(-dx * off.y,  dy * off.x));
+    vec4 acc = vec4( 0.0 );
+    acc += texture( tex, outTexCoord + gdx * off.x + gdy * off.y );
+    acc += texture( tex, outTexCoord - gdx * off.x - gdy * off.y );
+    acc += texture( tex, outTexCoord + gdx * off.y - gdy * off.x );
+    acc += texture( tex, outTexCoord - gdx * off.y + gdy * off.x );
     outColor = acc * 0.25;
 
     if( outColor.a < 1.0 )

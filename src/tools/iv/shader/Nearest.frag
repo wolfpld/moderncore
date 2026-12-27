@@ -11,9 +11,14 @@ layout(push_constant) uniform PushConstants {
 vec4 filteredNearest(sampler2D tex, vec2 coord)
 {
     vec2 texSize = vec2( textureSize( tex, 0 ) );
-    vec2 delta = vec2(
-        dFdx( coord.x ) * texSize.x,
-        dFdy( coord.y ) * texSize.y
+    vec2 gdx = vec2( dFdx( coord.x ), dFdx( coord.y ) );
+    vec2 gdy = vec2( dFdy( coord.x ), dFdy( coord.y ) );
+    vec2 delta = max(
+        vec2(
+            length( vec2( gdx.x, gdy.x ) ) * texSize.x,
+            length( vec2( gdx.y, gdy.y ) ) * texSize.y
+        ),
+        vec2( 1.0e-5 )
     );
     coord = coord * texSize + 0.5;
     vec2 i = floor( coord );

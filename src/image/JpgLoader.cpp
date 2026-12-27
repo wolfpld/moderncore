@@ -1633,26 +1633,34 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
 
             if( !halfDone )
             {
-                if( gainPlane )
+                if( gainPlane && !altIcc )
                 {
-                    if( gainGray ) ApplyGainMapGray( f, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
-                    else ApplyGainMap( f, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
+                    if( gainGray ) ApplyGainMapGray( halfDst, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
+                    else ApplyGainMap( halfDst, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
                 }
-                if( m_cmyk && !gainPlane ) SetOpaqueAlpha( f, px );
-                if( altIcc && !altFailed )
+                else
                 {
-                    if( !altIcc->RunFloat( m_td, f, f, px ) )
+                    if( gainPlane )
                     {
-                        if( !altWarned )
-                        {
-                            mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
-                            altWarned = true;
-                        }
-                        altFailed = true;
+                        if( gainGray ) ApplyGainMapGray( f, f, gainPlane.get() + (size_t)row * width, px, ch, m_td );
+                        else ApplyGainMap( f, f, gainPlane.get() + (size_t)row * width * 4, px, ch, m_td );
                     }
-                }
+                    if( m_cmyk && !gainPlane ) SetOpaqueAlpha( f, px );
+                    if( altIcc && !altFailed )
+                    {
+                        if( !altIcc->RunFloat( m_td, f, f, px ) )
+                        {
+                            if( !altWarned )
+                            {
+                                mclog( LogLevel::Warning, "JPEG: Failed to convert alternate space output" );
+                                altWarned = true;
+                            }
+                            altFailed = true;
+                        }
+                    }
 
-                ConvertToHalf( m_td, f, halfDst, px * 4 );
+                    ConvertToHalf( m_td, f, halfDst, px * 4 );
+                }
             }
             if( sink ) sink->Push( halfChunk.get(), n );
             row += n;

@@ -210,15 +210,23 @@ static SequenceProbe ProbeSequence( const char* data, size_t size, int codecThre
     return result;
 }
 
+static inline uint8_t QuantizeChannel( float f )
+{
+    f = std::min( std::max( f, 0.f ), 1.f );
+    const float x = 255.f * f;
+    int i = int( x + 0.5f );
+    if( i > 0 && x < float( i ) - 0.5f ) --i;
+    return uint8_t( i );
+}
+
 static void QuantizeRgba( const float* in, uint8_t* out, size_t n )
 {
     while( n-- )
     {
-        for( int c = 0; c < 4; c++ )
-        {
-            const float f = std::min( std::max( in[c], 0.f ), 1.f );
-            out[c] = static_cast<uint8_t>( std::lroundf( 255.f * f ) );
-        }
+        out[0] = QuantizeChannel( in[0] );
+        out[1] = QuantizeChannel( in[1] );
+        out[2] = QuantizeChannel( in[2] );
+        out[3] = QuantizeChannel( in[3] );
         in += 4;
         out += 4;
     }

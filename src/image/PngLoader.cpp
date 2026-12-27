@@ -638,7 +638,7 @@ bool PngLoader::LoadChunks( RowSink& sink )
     cmsHPROFILE profileIn = nullptr;
     cmsHTRANSFORM transform = nullptr;
     std::unique_ptr<FastIccTransform> fast;
-    std::vector<uint8_t> chunkBuf;
+    std::vector<uint8_t> chunkBufs[2];
     std::vector<png_bytep> rowPtrs;
 
     PngReadCtx ctx;
@@ -700,7 +700,8 @@ bool PngLoader::LoadChunks( RowSink& sink )
         CheckPanic( rowBytes == (size_t)width * 4, "PNG transforms produced an unexpected row layout" );
 
         const uint32_t chunkRows = std::clamp( 1024 * 1024 / (uint32_t)rowBytes, 1u, height );
-        chunkBuf.resize( rowBytes * ( adam7 ? height : chunkRows ) );
+        chunkBufs[0].resize( rowBytes * ( adam7 ? height : chunkRows ) );
+        if( !adam7 ) chunkBufs[1].resize( rowBytes * chunkRows );
         rowPtrs.resize( adam7 ? height : chunkRows );
 
         profileIn = BuildColourProfile( ctx.png, ctx.info, m_cicpPrimaries, m_cicpTransfer, m_cicpRange );
@@ -723,28 +724,52 @@ bool PngLoader::LoadChunks( RowSink& sink )
         {
             for( int pass = 0; pass < passes; pass++ )
             {
-                for( uint32_t i = 0; i < height; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
+                for( uint32_t i = 0; i < height; i++ ) rowPtrs[i] = chunkBufs[0].data() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, rowPtrs.data(), nullptr, height );
             }
-            if( fast && !identity ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, height ) );
-            else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, height ) );
+            if( fast && !identity ) fast->RunU8( m_td, chunkBufs[0].data(), PixelCount( width, height ) );
+            else if( transform ) CmsTransform( m_td, transform, chunkBufs[0].data(), chunkBufs[0].data(), PixelCount( width, height ) );
             for( png_uint_32 y = 0; y < height; y += chunkRows )
             {
                 const uint32_t n = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
-                sink.Push( chunkBuf.data() + (size_t)y * rowBytes, n );
+                sink.Push( chunkBufs[0].data() + (size_t)y * rowBytes, n );
             }
         }
         else
         {
+            const bool pipeline = m_td && fast && !identity;
+            int slot = 0;
+            int pendingSlot = -1;
+            uint32_t pendingRows = 0;
+            auto flushPending = [&] {
+                if( pendingSlot < 0 ) return;
+                m_td->Sync();
+                sink.Push( chunkBufs[pendingSlot].data(), pendingRows );
+                pendingSlot = -1;
+            };
+
             for( png_uint_32 y = 0; y < height; y += chunkRows )
             {
                 const uint32_t n = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
-                for( uint32_t i = 0; i < n; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * rowBytes;
+                auto& buf = chunkBufs[slot];
+                for( uint32_t i = 0; i < n; i++ ) rowPtrs[i] = buf.data() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, rowPtrs.data(), nullptr, n );
-                if( fast && !identity ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
-                else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
-                sink.Push( chunkBuf.data(), n );
+                flushPending();
+                if( pipeline )
+                {
+                    fast->QueueU8( m_td, buf.data(), PixelCount( width, n ) );
+                    pendingSlot = slot;
+                    pendingRows = n;
+                }
+                else
+                {
+                    if( fast && !identity ) fast->RunU8( nullptr, buf.data(), PixelCount( width, n ) );
+                    else if( transform ) CmsTransform( m_td, transform, buf.data(), buf.data(), PixelCount( width, n ) );
+                    sink.Push( buf.data(), n );
+                }
+                slot ^= 1;
             }
+            flushPending();
         }
 
         try

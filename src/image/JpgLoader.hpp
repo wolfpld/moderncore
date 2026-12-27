@@ -11,6 +11,7 @@ class Bitmap;
 class FileBuffer;
 class FileWrapper;
 class TaskDispatch;
+namespace half_float { class half; }
 struct Channel;
 struct jpeg_decompress_struct;
 
@@ -40,7 +41,7 @@ private:
     std::unique_ptr<pugi::xml_document> LoadXmp( jpeg_decompress_struct* cinfo );
     [[nodiscard]] std::unique_ptr<Bitmap> LoadNoColorspace();
     [[nodiscard]] std::unique_ptr<Bitmap> DecodeSdrFull();
-    [[nodiscard]] std::unique_ptr<float[]> PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray );
+    [[nodiscard]] std::unique_ptr<half_float::half[]> PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray );
     bool LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSink* sink );
 
     bool m_valid;

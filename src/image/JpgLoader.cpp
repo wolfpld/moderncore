@@ -431,7 +431,29 @@ static bool ReadIsoChannel( BeReader& rd, Channel& out )
     return ValidChannel( out );
 }
 
-static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, size_t sz, const Channel* ch )
+#if defined __SSE4_1__ && defined __FMA__
+static inline __m128 LoadGain4( const half_float::half* ptr )
+{
+#if defined __F16C__
+    return _mm_cvtph_ps( _mm_loadl_epi64( reinterpret_cast<const __m128i*>( ptr ) ) );
+#else
+    return _mm_set_ps( float( ptr[3] ), float( ptr[2] ), float( ptr[1] ), float( ptr[0] ) );
+#endif
+}
+
+#if defined __AVX2__
+static inline __m256 LoadGain8( const half_float::half* ptr )
+{
+#if defined __F16C__
+    return _mm256_cvtph_ps( _mm_loadu_si128( reinterpret_cast<const __m128i*>( ptr ) ) );
+#else
+    return _mm256_set_m128( LoadGain4( ptr + 4 ), LoadGain4( ptr ) );
+#endif
+}
+#endif
+#endif
+
+static void ApplyGainMapChunk( float* dst, const float* sdr, const half_float::half* gm, size_t sz, const Channel* ch )
 {
 #if defined __SSE4_1__ && defined __FMA__
     const float gainMapMin[4] = { ch[0].gainMapMin, ch[1].gainMapMin, ch[2].gainMapMin, 0 };
@@ -452,7 +474,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
 
     while( sz >= 4 )
     {
-        __m512 vGm = _mm512_loadu_ps( gm );
+        __m512 vGm = _mm512_cvtph_ps( _mm256_loadu_si256( reinterpret_cast<const __m256i*>( gm ) ) );
         __m512 vGm1 = _mm512_sub_ps( _mm512_set1_ps( 1.f ), vGm );
         __m512 vGm2 = _mm512_mul_ps( vGm, vGainMapMax512 );
         __m512 logBoost = _mm512_fmadd_ps( vGm1, vGainMapMin512, vGm2 );
@@ -480,7 +502,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
 
     while( sz >= 2 )
     {
-        __m256 vGm = _mm256_loadu_ps( gm );
+        __m256 vGm = LoadGain8( gm );
         __m256 vGm1 = _mm256_sub_ps( _mm256_set1_ps( 1.f ), vGm );
         __m256 vGm2 = _mm256_mul_ps( vGm, vGainMapMax256 );
         __m256 logBoost = _mm256_fmadd_ps( vGm1, vGainMapMin256, vGm2 );
@@ -502,7 +524,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
 
     while( sz-- > 0 )
     {
-        __m128 vGm = _mm_loadu_ps( gm );
+        __m128 vGm = LoadGain4( gm );
         __m128 vGm1 = _mm_sub_ps( _mm_set1_ps( 1.f ), vGm );
         __m128 vGm2 = _mm_mul_ps( vGm, vGainMapMax );
         __m128 logBoost = _mm_fmadd_ps( vGm1, vGainMapMin, vGm2 );
@@ -522,9 +544,9 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
 #else
     while( sz-- > 0 )
     {
-        const auto gmR = *gm++;
-        const auto gmG = *gm++;
-        const auto gmB = *gm++;
+        const auto gmR = float( *gm++ );
+        const auto gmG = float( *gm++ );
+        const auto gmB = float( *gm++ );
         gm++;
 
         const auto logBoostR = ch[0].gainMapMin * ( 1.f - gmR ) + ch[0].gainMapMax * gmR;
@@ -544,7 +566,7 @@ static void ApplyGainMapChunk( float* dst, const float* sdr, const float* gm, si
 #endif
 }
 
-static void ApplyGainMap( float* dst, const float* sdr, const float* gm, size_t sz, Channel* ch, TaskDispatch* td )
+static void ApplyGainMap( float* dst, const float* sdr, const half_float::half* gm, size_t sz, Channel* ch, TaskDispatch* td )
 {
     if( !td )
     {
@@ -565,7 +587,7 @@ static void ApplyGainMap( float* dst, const float* sdr, const float* gm, size_t 
     td->Sync();
 }
 
-static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm, size_t sz, const Channel* ch )
+static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const half_float::half* gm, size_t sz, const Channel* ch )
 {
 #if defined __SSE4_1__ && defined __FMA__
     const float gainMapMin[4] = { ch[0].gainMapMin, ch[1].gainMapMin, ch[2].gainMapMin, 0 };
@@ -587,7 +609,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
 
     while( sz >= 4 )
     {
-        __m512 vGm = _mm512_permutexvar_ps( laneSel, _mm512_castps128_ps512( _mm_loadu_ps( gm ) ) );
+        __m512 vGm = _mm512_permutexvar_ps( laneSel, _mm512_castps128_ps512( LoadGain4( gm ) ) );
         __m512 vGm1 = _mm512_sub_ps( _mm512_set1_ps( 1.f ), vGm );
         __m512 vGm2 = _mm512_mul_ps( vGm, vGainMapMax512 );
         __m512 logBoost = _mm512_fmadd_ps( vGm1, vGainMapMin512, vGm2 );
@@ -616,7 +638,8 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
 
     while( sz >= 2 )
     {
-        __m256 vGm = _mm256_permutevar8x32_ps( _mm256_castps128_ps256( _mm_castpd_ps( _mm_load_sd( (const double*)gm ) ) ), laneSel256 );
+        __m256 vGm = _mm256_permutevar8x32_ps(
+            _mm256_castps128_ps256( _mm_set_ps( 0.f, 0.f, float( gm[1] ), float( gm[0] ) ) ), laneSel256 );
         __m256 vGm1 = _mm256_sub_ps( _mm256_set1_ps( 1.f ), vGm );
         __m256 vGm2 = _mm256_mul_ps( vGm, vGainMapMax256 );
         __m256 logBoost = _mm256_fmadd_ps( vGm1, vGainMapMin256, vGm2 );
@@ -638,7 +661,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
 
     while( sz-- > 0 )
     {
-        __m128 vGm = _mm_set1_ps( *gm++ );
+        __m128 vGm = _mm_set1_ps( float( *gm++ ) );
         __m128 vGm1 = _mm_sub_ps( _mm_set1_ps( 1.f ), vGm );
         __m128 vGm2 = _mm_mul_ps( vGm, vGainMapMax );
         __m128 logBoost = _mm_fmadd_ps( vGm1, vGainMapMin, vGm2 );
@@ -657,7 +680,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
 #else
     while( sz-- > 0 )
     {
-        const auto g = *gm++;
+        const auto g = float( *gm++ );
 
         const auto logBoostR = ch[0].gainMapMin * ( 1.f - g ) + ch[0].gainMapMax * g;
         const auto logBoostG = ch[1].gainMapMin * ( 1.f - g ) + ch[1].gainMapMax * g;
@@ -676,7 +699,7 @@ static void ApplyGainMapGrayChunk( float* dst, const float* sdr, const float* gm
 #endif
 }
 
-static void ApplyGainMapGray( float* dst, const float* sdr, const float* gm, size_t sz, Channel* ch, TaskDispatch* td )
+static void ApplyGainMapGray( float* dst, const float* sdr, const half_float::half* gm, size_t sz, Channel* ch, TaskDispatch* td )
 {
     if( !td )
     {
@@ -697,22 +720,22 @@ static void ApplyGainMapGray( float* dst, const float* sdr, const float* gm, siz
     td->Sync();
 }
 
-static void BuildGainMapLut( const Channel& ch, float* lut )
+static void BuildGainMapLut( const Channel& ch, half_float::half* lut )
 {
     if( ch.gamma == 1.f )
     {
-        for( int i = 0; i < 256; i++ ) lut[i] = i / 255.f;
+        for( int i = 0; i < 256; i++ ) lut[i] = half_float::half( i / 255.f );
         return;
     }
     const auto revGamma = 1.0f / ch.gamma;
-    for( int i = 0; i < 256; i++ ) lut[i] = powf( i / 255.f, revGamma );
+    for( int i = 0; i < 256; i++ ) lut[i] = half_float::half( powf( i / 255.f, revGamma ) );
 }
 
-static std::unique_ptr<float[]> ResizePlane( TaskDispatch* td, const float* plane, size_t inW, size_t inH, size_t outW, size_t outH )
+static std::unique_ptr<half_float::half[]> ResizePlane( TaskDispatch* td, const half_float::half* plane, size_t inW, size_t inH, size_t outW, size_t outH )
 {
-    std::unique_ptr<float[]> data( PixelAlloc<float>( outW, outH, 1 ) );
+    std::unique_ptr<half_float::half[]> data( PixelAlloc<half_float::half>( outW, outH, 1 ) );
     STBIR_RESIZE resize;
-    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_1CHANNEL, STBIR_TYPE_FLOAT );
+    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_1CHANNEL, STBIR_TYPE_HALF_FLOAT );
     if( !td )
     {
         CheckPanic( stbir_resize_extended( &resize ), "Failed to resize gain map" );
@@ -734,11 +757,11 @@ static std::unique_ptr<float[]> ResizePlane( TaskDispatch* td, const float* plan
     return data;
 }
 
-static std::unique_ptr<float[]> ResizeFloatRgba( TaskDispatch* td, const float* plane, size_t inW, size_t inH, size_t outW, size_t outH )
+static std::unique_ptr<half_float::half[]> ResizeGainMapRgba( TaskDispatch* td, const half_float::half* plane, size_t inW, size_t inH, size_t outW, size_t outH )
 {
-    std::unique_ptr<float[]> data( new float[outW * outH * 4] );
+    std::unique_ptr<half_float::half[]> data( PixelAlloc<half_float::half>( outW, outH, 4 ) );
     STBIR_RESIZE resize;
-    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_RGBA, STBIR_TYPE_FLOAT );
+    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_RGBA, STBIR_TYPE_HALF_FLOAT );
     stbir_set_non_pm_alpha_speed_over_quality( &resize, 1 );
     if( !td )
     {
@@ -1145,7 +1168,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     }
 }
 
-std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray )
+std::unique_ptr<half_float::half[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray )
 {
     gray = false;
     const uint8_t* mapped = MappedData();
@@ -1155,12 +1178,12 @@ std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Ch
     gcinfo.err = jpeg_std_error( &jerr.pub );
     jerr.pub.error_exit = []( j_common_ptr cinfo ) { longjmp( ((JpgErrorMgr*)cinfo->err)->setjmp_buffer, 1 ); };
 
-    float* volatile rawPlane = nullptr;
+    half_float::half* volatile rawPlane = nullptr;
     uint8_t* volatile rawRow = nullptr;
     if( setjmp( jerr.setjmp_buffer ) )
     {
         jpeg_destroy_decompress( &gcinfo );
-        float* plane = rawPlane;
+        half_float::half* plane = rawPlane;
         delete[] plane;
         uint8_t* row = rawRow;
         delete[] row;
@@ -1295,22 +1318,22 @@ std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Ch
         {
             gray = true;
             rawRow = new uint8_t[gmW];
-            rawPlane = PixelAlloc<float>( gmW, gmH, 1 );
-            float lut[256];
+            rawPlane = PixelAlloc<half_float::half>( gmW, gmH, 1 );
+            half_float::half lut[256];
             BuildGainMapLut( ch[0], lut );
             for( uint32_t y = 0; y < gmH; y++ )
             {
                 JSAMPROW rp = rawRow;
                 jpeg_read_scanlines( &gcinfo, &rp, 1 );
-                float* dst = rawPlane + (size_t)y * gmW;
+                half_float::half* dst = rawPlane + (size_t)y * gmW;
                 for( uint32_t x = 0; x < gmW; x++ ) dst[x] = lut[rawRow[x]];
             }
         }
         else if( gmChannels == 3 )
         {
             rawRow = new uint8_t[(size_t)gmW * 3];
-            rawPlane = PixelAlloc<float>( gmW, gmH, 4 );
-            float luts[3][256];
+            rawPlane = PixelAlloc<half_float::half>( gmW, gmH, 4 );
+            half_float::half luts[3][256];
             BuildGainMapLut( ch[0], luts[0] );
             BuildGainMapLut( ch[1], luts[1] );
             BuildGainMapLut( ch[2], luts[2] );
@@ -1319,13 +1342,13 @@ std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Ch
                 JSAMPROW rp = rawRow;
                 jpeg_read_scanlines( &gcinfo, &rp, 1 );
                 const uint8_t* src = rawRow;
-                float* dst = rawPlane + (size_t)y * gmW * 4;
+                half_float::half* dst = rawPlane + (size_t)y * gmW * 4;
                 for( uint32_t x = 0; x < gmW; x++ )
                 {
                     *dst++ = luts[0][*src++];
                     *dst++ = luts[1][*src++];
                     *dst++ = luts[2][*src++];
-                    *dst++ = 1.f;
+                    *dst++ = half_float::half( 1.f );
                 }
             }
         }
@@ -1339,7 +1362,7 @@ std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Ch
     catch( const std::bad_alloc& )
     {
         jpeg_destroy_decompress( &gcinfo );
-        float* plane = rawPlane;
+        half_float::half* plane = rawPlane;
         delete[] plane;
         uint8_t* row = rawRow;
         delete[] row;
@@ -1353,13 +1376,13 @@ std::unique_ptr<float[]> JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Ch
         delete[] row;
         rawRow = nullptr;
     }
-    std::unique_ptr<float[]> plane( rawPlane );
+    std::unique_ptr<half_float::half[]> plane( rawPlane );
     rawPlane = nullptr;
 
     if( gmW != bw || gmH != bh )
     {
         if( gray ) plane = ResizePlane( m_td, plane.get(), gmW, gmH, bw, bh );
-        else plane = ResizeFloatRgba( m_td, plane.get(), gmW, gmH, bw, bh );
+        else plane = ResizeGainMapRgba( m_td, plane.get(), gmW, gmH, bw, bh );
     }
     return plane;
 }
@@ -1393,7 +1416,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
 
     Channel ch[3] = {};
     bool gainGray = false;
-    std::unique_ptr<float[]> gainPlane;
+    std::unique_ptr<half_float::half[]> gainPlane;
     if( m_gainMapOffset >= 0 ) gainPlane = PrepareGainMap( width, height, ch, gainGray );
 
     CmsToneCurveHandle linear( cmsBuildGamma( nullptr, 1 ) );

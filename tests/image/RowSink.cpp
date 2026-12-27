@@ -1140,7 +1140,7 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
         for( int kind = 0; kind < 2; kind++ )
         {
             const char* path = kind == 0 ? grayPath.c_str() : rgbPath.c_str();
-            const uint32_t crc = kind == 0 ? 0x693010bfu : 0x4edbaa04u;
+            const uint32_t crc = kind == 0 ? 0xdf300df2u : 0x09d48b8du;
             auto loader = GetImageLoader( path, ToneMap::Operator::PbrNeutral, &td );
             REQUIRE( loader );
             REQUIRE( loader->IsHdr() );

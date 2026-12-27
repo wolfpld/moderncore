@@ -19,6 +19,10 @@ public:
     NoCopy( IccTransform );
 
     bool Run( TaskDispatch* td, uint8_t* input, float* output, size_t pixels ) const;
+    bool RunToHalf( TaskDispatch* td, const uint8_t* input, uint16_t* output, size_t pixels ) const
+    {
+        return m_fast.RunToHalf( td, input, output, pixels );
+    }
     bool RunFloat( TaskDispatch* td, const float* input, float* output, size_t pixels ) const;
     bool RunHalf( TaskDispatch* td, uint16_t* data, size_t pixels ) const;
 

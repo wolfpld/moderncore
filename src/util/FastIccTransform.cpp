@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <immintrin.h>
+#include <type_traits>
 
 #include "contrib/half.hpp"
 
@@ -225,9 +226,61 @@ void StagePlanes( float* planes, const uint8_t* in, size_t count, const float (*
         in += 4;
     }
 }
+
+#  ifdef __AVX512F__
+template<typename Out>
+void StoreShaper16( Out* dst, __m512 v, bool nt )
+{
+    if constexpr( std::is_same_v<Out, half_float::half> )
+    {
+#    ifdef __F16C__
+        _mm256_storeu_si256( (__m256i*)dst, _mm512_cvtps_ph( v, _MM_FROUND_TO_NEAREST_INT ) );
+#    else
+        alignas( 64 ) float tmp[16];
+        _mm512_store_ps( tmp, v );
+        for( int i = 0; i < 16; i++ ) dst[i] = half_float::half( tmp[i] );
+#    endif
+    }
+    else
+    {
+        if( nt ) _mm512_stream_ps( dst, v );
+        else _mm512_storeu_ps( dst, v );
+    }
+}
+#  endif
+
+#  ifdef __AVX2__
+template<typename Out>
+void StoreShaper8( Out* dst, __m256 v, bool nt )
+{
+    if constexpr( std::is_same_v<Out, half_float::half> )
+    {
+#    ifdef __F16C__
+        _mm_storeu_si128( (__m128i*)dst, _mm256_cvtps_ph( v, _MM_FROUND_TO_NEAREST_INT ) );
+#    else
+        alignas( 32 ) float tmp[8];
+        _mm256_store_ps( tmp, v );
+        for( int i = 0; i < 8; i++ ) dst[i] = half_float::half( tmp[i] );
+#    endif
+    }
+    else
+    {
+        if( nt ) _mm256_stream_ps( dst, v );
+        else _mm256_storeu_ps( dst, v );
+    }
+}
+#  endif
 #endif
 
-void FastShaperScalar( const uint8_t* in, float* out, size_t n, const float (*lut)[256], const float* mat )
+template<typename Out>
+inline void StoreShaperValue( Out* dst, float v )
+{
+    if constexpr( std::is_same_v<Out, half_float::half> ) *dst = half_float::half( v );
+    else *dst = v;
+}
+
+template<typename Out>
+void FastShaperScalar( const uint8_t* in, Out* out, size_t n, const float (*lut)[256], const float* mat )
 {
     for( size_t i = 0; i < n; i++ )
     {
@@ -242,21 +295,22 @@ void FastShaperScalar( const uint8_t* in, float* out, size_t n, const float (*lu
 #endif
             v = v < 0.f ? 0.f : v;
             v = v > 1.f ? 1.f : v;
-            *out++ = v;
+            StoreShaperValue( out++, v );
         }
-        *out++ = 1.f;
+        StoreShaperValue( out++, 1.f );
     }
 }
 
-void FastShaperRange( const uint8_t* in, float* out, size_t n, const float (*lut)[256], const float* mat )
+template<typename Out>
+void FastShaperRange( const uint8_t* in, Out* out, size_t n, const float (*lut)[256], const float* mat )
 {
 #if defined __SSE4_1__ && defined __FMA__
     uintptr_t skew = ( (uintptr_t)out ) & 63;
-    const bool nt = !( skew & 15 );
+    const bool nt = !std::is_same_v<Out, half_float::half> && !( skew & 15 );
     if( nt && skew )
     {
         const size_t peel = std::min( ( 64 - skew ) / 16, n );
-        FastShaperScalar( in, out, peel, lut, mat );
+        FastShaperScalar<Out>( in, out, peel, lut, mat );
         in += peel * 4;
         out += peel * 4;
         n -= peel;
@@ -302,7 +356,7 @@ void FastShaperRange( const uint8_t* in, float* out, size_t n, const float (*lut
                 const __m512 rg = _mm512_permutex2var_ps( x, idxRG[j], y );
                 const __m512 bo = _mm512_mask_blend_ps( 0x00f0, _mm512_permutexvar_ps( idxB[j], z ), one );
                 const __m512 v = _mm512_permutex2var_ps( rg, idxOut, bo );
-                Store512( out + h*64 + j*16, v, nt );
+                StoreShaper16( out + h*64 + j*16, v, nt );
             }
         }
         in += 128;
@@ -343,25 +397,25 @@ void FastShaperRange( const uint8_t* in, float* out, size_t n, const float (*lut
             const __m256 o2 = _mm256_shuffle_ps( p1, s1, _MM_SHUFFLE( 1, 0, 1, 0 ) );
             const __m256 o3 = _mm256_shuffle_ps( p1, s1, _MM_SHUFFLE( 3, 2, 3, 2 ) );
 
-            float* dst = out + h*32;
+            Out* dst = out + h*32;
             const __m256 v0 = _mm256_permute2f128_ps( o0, o1, 0x20 );
             const __m256 v1 = _mm256_permute2f128_ps( o2, o3, 0x20 );
             const __m256 v2 = _mm256_permute2f128_ps( o0, o1, 0x31 );
             const __m256 v3 = _mm256_permute2f128_ps( o2, o3, 0x31 );
-            Store256( dst + 0, v0, nt );
-            Store256( dst + 8, v1, nt );
-            Store256( dst + 16, v2, nt );
-            Store256( dst + 24, v3, nt );
+            StoreShaper8( dst + 0, v0, nt );
+            StoreShaper8( dst + 8, v1, nt );
+            StoreShaper8( dst + 16, v2, nt );
+            StoreShaper8( dst + 24, v3, nt );
         }
         in += 64;
         out += 64;
         n -= 16;
     }
 #endif
-    FastShaperScalar( in, out, n, lut, mat );
+    FastShaperScalar<Out>( in, out, n, lut, mat );
     if( nt ) _mm_sfence();
 #else
-    FastShaperScalar( in, out, n, lut, mat );
+    FastShaperScalar<Out>( in, out, n, lut, mat );
 #endif
 }
 
@@ -646,6 +700,33 @@ bool FastIccTransform::Run( TaskDispatch* td, uint8_t* input, float* output, siz
             } );
             input += chunk * 4;
             output += chunk * 4;
+            size -= chunk;
+        }
+        td->Sync();
+    }
+    return true;
+}
+
+bool FastIccTransform::RunToHalf( TaskDispatch* td, const uint8_t* input, uint16_t* output, size_t pixels ) const
+{
+    if( !m_valid ) return false;
+
+    auto* out = reinterpret_cast<half_float::half*>( output );
+    if( !td )
+    {
+        FastShaperRange( input, out, pixels, m_lut, m_mat );
+    }
+    else
+    {
+        auto size = pixels;
+        while( size > 0 )
+        {
+            const auto chunk = std::min<size_t>( size, 128 * 1024 );
+            td->Queue( [input, out, chunk, this] {
+                FastShaperRange( input, out, chunk, m_lut, m_mat );
+            } );
+            input += chunk * 4;
+            out += chunk * 4;
             size -= chunk;
         }
         td->Sync();

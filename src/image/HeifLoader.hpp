@@ -14,6 +14,7 @@ class BitmapHdr;
 class FileBuffer;
 class FileWrapper;
 class TaskDispatch;
+namespace half_float { class half; }
 
 struct heif_context;
 struct heif_decoding_options;
@@ -97,7 +98,7 @@ private:
     size_t m_iccSize;
     char* m_iccData;
 
-    float* m_gainMap;
+    half_float::half* m_gainMap;
 
     bool m_rgb;
     int m_samples;

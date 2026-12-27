@@ -18,6 +18,7 @@
 #include "util/HalfConv.hpp"
 #include "util/HdrEotf.hpp"
 #include "util/Panic.hpp"
+#include "util/PixelBytes.hpp"
 #include "util/Simd.hpp"
 #include "util/TaskDispatch.hpp"
 #include "util/Tonemapper.hpp"
@@ -43,7 +44,18 @@ static bool SameWhite( const cmsCIExyY& a, const cmsCIExyY& b )
     return SameCoordinate( a.x, b.x ) && SameCoordinate( a.y, b.y );
 }
 
-static void ApplyGainMap( float* ptr, size_t sz, const float* gptr, float headroom )
+#if defined __SSE4_1__ && defined __FMA__
+static inline __m128 LoadGain4( const half_float::half* ptr )
+{
+#if defined __F16C__
+    return _mm_cvtph_ps( _mm_loadl_epi64( reinterpret_cast<const __m128i*>( ptr ) ) );
+#else
+    return _mm_set_ps( float( ptr[3] ), float( ptr[2] ), float( ptr[1] ), float( ptr[0] ) );
+#endif
+}
+#endif
+
+static void ApplyGainMap( float* ptr, size_t sz, const half_float::half* gptr, float headroom )
 {
     const float hadj = headroom - 1.f;
 
@@ -51,7 +63,7 @@ static void ApplyGainMap( float* ptr, size_t sz, const float* gptr, float headro
     __m128 hadj4 = _mm_set1_ps( hadj );
     while( sz >= 4 )
     {
-        __m128 gain = _mm_loadu_ps( gptr );
+        __m128 gain = LoadGain4( gptr );
         __m128 mul = _mm_fmadd_ps( hadj4, gain, _mm_set1_ps( 1.f ) );
 
         __m128 sh0 = _mm_shuffle_ps( mul, mul, _MM_SHUFFLE( 0, 0, 0, 0 ) );
@@ -104,7 +116,7 @@ static void ApplyGainMap( float* ptr, size_t sz, const float* gptr, float headro
 
     while( sz-- > 0 )
     {
-        const auto gain = *gptr++;
+        const auto gain = float( *gptr++ );
         const auto mul = 1.f + hadj * gain;
         ptr[0] *= mul;
         ptr[1] *= mul;
@@ -1049,7 +1061,7 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
         half_float::half lut[256];
         for( size_t i=0; i<256; i++ ) lut[i] = half_float::half( i / 255.f );
 
-        std::vector<float> tmp( w * h );
+        std::vector<half_float::half> tmp( w * h );
         auto dst = tmp.data();
         for( int y=0; y<h; y++ )
         {
@@ -1060,12 +1072,22 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
         }
         heif_image_release( gainMap );
 
-        m_gainMap = new float[m_width * m_height];
-        stbir_resize_float_linear( tmp.data(), w, h, 0, m_gainMap, m_width, m_height, 0, STBIR_1CHANNEL );
-        for( size_t i=0; i<size_t( m_width ) * m_height; i++ )
+        m_gainMap = PixelAlloc<half_float::half>( m_width, m_height, 1 );
+        STBIR_RESIZE resize;
+        stbir_resize_init( &resize, tmp.data(), w, h, 0, m_gainMap, m_width, m_height, 0, STBIR_1CHANNEL, STBIR_TYPE_HALF_FLOAT );
+        CheckPanic( stbir_resize_extended( &resize ), "Failed to resize HEIF gain map" );
+        const size_t total = size_t( m_width ) * m_height;
+        float scratch[4096];
+        for( size_t off=0; off<total; off+=4096 )
         {
-            auto& v = m_gainMap[i];
-            v = v < 0.081f ? v / 4.5f : std::powf( ( v + 0.099f ) / 1.099f, 1.f / 0.45f );
+            const auto chunk = std::min( total - off, size_t( 4096 ) );
+            HalfConv::HalfToFloat( m_gainMap + off, scratch, chunk );
+            for( size_t i=0; i<chunk; i++ )
+            {
+                const float v = scratch[i];
+                scratch[i] = v < 0.081f ? v / 4.5f : std::powf( ( v + 0.099f ) / 1.099f, 1.f / 0.45f );
+            }
+            HalfConv::FloatToHalf( scratch, m_gainMap + off, chunk );
         }
     }
 

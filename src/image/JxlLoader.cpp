@@ -13,6 +13,7 @@
 #include "util/BitmapHdr.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
+#include "util/HalfConv.hpp"
 #include "util/Panic.hpp"
 #include "util/PixelBytes.hpp"
 #include "util/TaskDispatch.hpp"
@@ -43,34 +44,41 @@ constexpr JxlColorEncoding bt2020 = {
     .rendering_intent = JXL_RENDERING_INTENT_PERCEPTUAL
 };
 
-void ScaleFloatToHalf( const float* src, half_float::half* dst, size_t pixels, float scale )
+void ScaleHalf( half_float::half* data, size_t pixels, float scale )
 {
-    for( size_t i = pixels; i > 0; i--, src += 4, dst += 4 )
+    float scratch[4096 * 4];
+    while( pixels > 0 )
     {
-        dst[0] = half_float::half( src[0] * scale );
-        dst[1] = half_float::half( src[1] * scale );
-        dst[2] = half_float::half( src[2] * scale );
-        dst[3] = half_float::half( src[3] );
+        const auto chunk = std::min( pixels, size_t( 4096 ) );
+        HalfConv::HalfToFloat( data, scratch, chunk * 4 );
+        for( size_t i=0; i<chunk; i++ )
+        {
+            scratch[i*4] *= scale;
+            scratch[i*4+1] *= scale;
+            scratch[i*4+2] *= scale;
+        }
+        HalfConv::FloatToHalf( scratch, data, chunk * 4 );
+        data += chunk * 4;
+        pixels -= chunk;
     }
 }
 
-void ScaleFloatToHalf( const float* src, half_float::half* dst, size_t pixels, float scale, TaskDispatch* td )
+void ScaleHalf( half_float::half* data, size_t pixels, float scale, TaskDispatch* td )
 {
     if( td )
     {
-        while( pixels > 0 )
+        size_t off = 0;
+        while( off < pixels )
         {
-            const auto chunk = std::min( pixels, size_t( 16 * 1024 ) );
-            td->Queue( [src, dst, chunk, scale] { ScaleFloatToHalf( src, dst, chunk, scale ); } );
-            src += chunk * 4;
-            dst += chunk * 4;
-            pixels -= chunk;
+            const auto chunk = std::min( pixels - off, size_t( 16 * 1024 ) );
+            td->Queue( [data, off, chunk, scale] { ScaleHalf( data + off * 4, chunk, scale ); } );
+            off += chunk;
         }
         td->Sync();
     }
     else
     {
-        ScaleFloatToHalf( src, dst, pixels, scale );
+        ScaleHalf( data, pixels, scale );
     }
 }
 }
@@ -165,27 +173,17 @@ std::unique_ptr<BitmapAnim> JxlLoader::LoadAnim()
     uint32_t frameDurationUs = 0;
     std::unique_ptr<Bitmap> frameBmp;
     std::unique_ptr<BitmapHdr> frameHdr;
-    std::unique_ptr<float[]> tmp;
     bool frameReady = false;
 
     const auto setupFrameBuffer = [&]() -> bool {
         frameBmp.reset();
         frameHdr.reset();
-        tmp.reset();
 
         if( hdr )
         {
             frameHdr = std::make_unique<BitmapHdr>( width, height, Colorspace::BT709 );
-            JxlPixelFormat format = { 4, directHalf ? JXL_TYPE_FLOAT16 : JXL_TYPE_FLOAT, JXL_LITTLE_ENDIAN, 0 };
-            if( directHalf )
-            {
-                if( JxlDecoderSetImageOutBuffer( m_dec, &format, frameHdr->Data(), PixelChannelCount( width, height ) * sizeof( half_float::half ) ) != JXL_DEC_SUCCESS ) return false;
-            }
-            else
-            {
-                tmp.reset( new float[PixelChannelCount( width, height )] );
-                if( JxlDecoderSetImageOutBuffer( m_dec, &format, tmp.get(), PixelChannelCount( width, height ) * sizeof( float ) ) != JXL_DEC_SUCCESS ) return false;
-            }
+            JxlPixelFormat format = { 4, JXL_TYPE_FLOAT16, JXL_LITTLE_ENDIAN, 0 };
+            if( JxlDecoderSetImageOutBuffer( m_dec, &format, frameHdr->Data(), PixelChannelCount( width, height ) * sizeof( half_float::half ) ) != JXL_DEC_SUCCESS ) return false;
         }
         else
         {
@@ -233,7 +231,7 @@ std::unique_ptr<BitmapAnim> JxlLoader::LoadAnim()
             {
                 if( !directHalf )
                 {
-                    ScaleFloatToHalf( tmp.get(), frameHdr->Data(), pixels, floatScale, m_td );
+                    ScaleHalf( frameHdr->Data(), pixels, floatScale, m_td );
                 }
                 frame = frameHdr->Tonemap( ToneMap::Operator::PbrNeutral );
                 if( !frame ) return nullptr;
@@ -265,18 +263,9 @@ std::unique_ptr<BitmapHdr> JxlLoader::LoadHdr( Colorspace colorspace )
     const float floatScale = ( m_info.intensity_target > 255.f ) ? m_info.intensity_target / 203.f : 1.f;
     const bool directHalf = floatScale == 1.f;
 
-    std::unique_ptr<float[]> tmp;
-    JxlPixelFormat format = { 4, directHalf ? JXL_TYPE_FLOAT16 : JXL_TYPE_FLOAT, JXL_LITTLE_ENDIAN, 0 };
+    JxlPixelFormat format = { 4, JXL_TYPE_FLOAT16, JXL_LITTLE_ENDIAN, 0 };
     const auto channels = PixelChannelCount( m_info.xsize, m_info.ysize );
-    if( directHalf )
-    {
-        if( JxlDecoderSetImageOutBuffer( m_dec, &format, bmp->Data(), channels * sizeof( half_float::half ) ) != JXL_DEC_SUCCESS ) return nullptr;
-    }
-    else
-    {
-        tmp.reset( new float[channels] );
-        if( JxlDecoderSetImageOutBuffer( m_dec, &format, tmp.get(), channels * sizeof( float ) ) != JXL_DEC_SUCCESS ) return nullptr;
-    }
+    if( JxlDecoderSetImageOutBuffer( m_dec, &format, bmp->Data(), channels * sizeof( half_float::half ) ) != JXL_DEC_SUCCESS ) return nullptr;
 
     for(;;)
     {
@@ -291,7 +280,7 @@ std::unique_ptr<BitmapHdr> JxlLoader::LoadHdr( Colorspace colorspace )
 
     if( !directHalf )
     {
-        ScaleFloatToHalf( tmp.get(), bmp->Data(), size_t( m_info.xsize ) * m_info.ysize, floatScale, m_td );
+        ScaleHalf( bmp->Data(), size_t( m_info.xsize ) * m_info.ysize, floatScale, m_td );
     }
 
     return bmp;

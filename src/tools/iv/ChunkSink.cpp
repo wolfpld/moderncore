@@ -14,15 +14,15 @@ TextureChunkSink::TextureChunkSink( VlkDevice& device, MipGen* mipGen, uint32_t 
 
 bool TextureChunkSink::Begin( uint32_t width, uint32_t height, Colorspace , int orientation, bool hdr )
 {
-    if( orientation > 1 ) return false;
     if( width == 0 || height == 0 ) return false;
     if( std::max( width, height ) > m_maxDim ) return false;
 
-    m_texture = Texture::BeginChunks( m_device, width, height, hdr ? HdrFormat : SdrFormat, true, m_mipGen );
+    m_texture = Texture::BeginChunks( m_device, width, height, hdr ? HdrFormat : SdrFormat, true, m_mipGen, orientation );
     if( !m_texture ) return false;
 
     m_width = width;
     m_height = height;
+    m_orientation = orientation;
     return true;
 }
 
@@ -54,6 +54,7 @@ TextureChunkSink::Taken TextureChunkSink::Take()
         .texture = std::move( m_texture ),
         .fences = std::move( m_fences ),
         .width = m_width,
-        .height = m_height
+        .height = m_height,
+        .orientation = m_orientation
     };
 }

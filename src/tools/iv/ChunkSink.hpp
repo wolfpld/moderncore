@@ -38,6 +38,7 @@ private:
     uint32_t m_maxDim;
     uint32_t m_width = 0;
     uint32_t m_height = 0;
+    int m_orientation = 0;
     std::shared_ptr<Texture> m_texture;
     std::vector<std::shared_ptr<VlkFence>> m_fences;
 };

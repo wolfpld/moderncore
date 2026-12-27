@@ -872,7 +872,13 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
 
     PngReadCtx ctx;
     png_uint_32 width = 0, height = 0;
-    struct Slot { std::vector<uint8_t> src; std::vector<half_float::half> out; std::vector<png_bytep> ptrs; };
+    struct Slot
+    {
+        std::unique_ptr<uint8_t[]> src;
+        std::unique_ptr<half_float::half[]> out;
+        std::unique_ptr<float[]> scratch;
+        std::vector<png_bytep> ptrs;
+    };
     Slot slots[2];
     cmsToneCurve* linear = nullptr;
     cmsHPROFILE profileIn = nullptr;
@@ -970,31 +976,45 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
 
         if( profileIn ) icc = std::make_unique<IccTransform>( profileIn, profileOut );
 
+        const int inputBits = outDepth == 16 ? 16 : 8;
+        const bool codedFast = icc && !( m_cicpTransfer == 16 || m_cicpTransfer == 18 ) &&
+            ( inputBits == 8 || PixelCount( width, height ) >= 16384 ) &&
+            icc->PrepareCodedInput( inputBits );
+
         const float inv = outDepth == 16 ? 1.f / 65535.f : 1.f / 255.f;
-        const auto processChunk = [width, rowBytes, inv, outDepth, transfer = m_cicpTransfer, iccPtr = icc.get()]( const png_byte* src, half_float::half* dst, png_uint_32 rowN )
+        const auto processChunk = [width, rowBytes, inv, outDepth, inputBits, transfer = m_cicpTransfer, iccPtr = icc.get(), codedFast]( const png_byte* src, half_float::half* dst, float* scratch, png_uint_32 rowN )
         {
-            auto scratch = std::unique_ptr<float[]>( new float[ PixelChannelCount( width, rowN ) ] );
-            auto ptr = scratch.get();
-            for( png_uint_32 y = 0; y < rowN; y++ )
+            const size_t pixels = PixelCount( width, rowN );
+            if( codedFast )
             {
-                const png_byte* row = src + (size_t)y * rowBytes;
-                for( size_t i = 0; i < (size_t)width * 4; i++ )
-                {
-                    const png_uint_32 sample = outDepth == 16 ? (uint32_t)( ( row[i * 2] << 8 ) | row[i * 2 + 1] ) : row[i];
-                    *ptr++ = sample * inv;
-                }
+                CheckPanic( iccPtr->RunCodedInput( nullptr, src, inputBits, scratch, pixels ), "PNG coded colour transform failed" );
             }
-            if( transfer == 16 ) LinearizePq( scratch.get(), PixelCount( width, rowN ), 1.0f / 203.f );
-            else if( transfer == 18 ) LinearizeHlg( scratch.get(), PixelCount( width, rowN ) );
-            if( iccPtr ) iccPtr->RunFloat( nullptr, scratch.get(), scratch.get(), PixelCount( width, rowN ) );
-            HalfConv::FloatToHalf( scratch.get(), dst, PixelChannelCount( width, rowN ) );
+            else
+            {
+                auto ptr = scratch;
+                for( png_uint_32 y = 0; y < rowN; y++ )
+                {
+                    const png_byte* row = src + (size_t)y * rowBytes;
+                    for( size_t i = 0; i < (size_t)width * 4; i++ )
+                    {
+                        const png_uint_32 sample = outDepth == 16 ? (uint32_t)( ( row[i * 2] << 8 ) | row[i * 2 + 1] ) : row[i];
+                        *ptr++ = sample * inv;
+                    }
+                }
+                if( transfer == 16 ) LinearizePq( scratch, pixels, 1.0f / 203.f );
+                else if( transfer == 18 ) LinearizeHlg( scratch, pixels );
+                if( iccPtr ) iccPtr->RunFloat( nullptr, scratch, scratch, pixels );
+            }
+            HalfConv::FloatToHalf( scratch, dst, PixelChannelCount( width, rowN ) );
         };
 
         const uint32_t srcRows = adam7 ? height : chunkRows;
+        const size_t chunkPixels = (size_t)width * chunkRows;
         for( int i = 0; i < 2; i++ )
         {
-            slots[i].src.resize( ( adam7 && i == 1 ) ? 0 : rowBytes * srcRows );
-            slots[i].out.resize( (size_t)width * 4 * chunkRows );
+            if( !( adam7 && i == 1 ) ) slots[i].src.reset( new uint8_t[rowBytes * srcRows] );
+            slots[i].out.reset( new half_float::half[chunkPixels * 4] );
+            slots[i].scratch.reset( new float[chunkPixels * 4] );
             slots[i].ptrs.resize( srcRows );
         }
 
@@ -1003,14 +1023,14 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
             for( int pass = 0; pass < passes; pass++ )
             {
                 auto& sl = slots[0];
-                for( uint32_t i = 0; i < height; i++ ) sl.ptrs[i] = sl.src.data() + (size_t)i * rowBytes;
+                for( uint32_t i = 0; i < height; i++ ) sl.ptrs[i] = sl.src.get() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, sl.ptrs.data(), nullptr, height );
             }
             for( png_uint_32 y = 0; y < height; y += chunkRows )
             {
                 const uint32_t rowN = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
-                processChunk( slots[0].src.data() + (size_t)y * rowBytes, slots[1].out.data(), rowN );
-                sink.Push( slots[1].out.data(), rowN );
+                processChunk( slots[0].src.get() + (size_t)y * rowBytes, slots[1].out.get(), slots[0].scratch.get(), rowN );
+                sink.Push( slots[1].out.get(), rowN );
             }
         }
 
@@ -1023,7 +1043,7 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
             {
                 auto& sl = slots[cur];
                 const uint32_t rowN = (uint32_t)std::min<png_uint_32>( chunkRows, height - y );
-                for( uint32_t i = 0; i < rowN; i++ ) sl.ptrs[i] = sl.src.data() + (size_t)i * rowBytes;
+                for( uint32_t i = 0; i < rowN; i++ ) sl.ptrs[i] = sl.src.get() + (size_t)i * rowBytes;
                 png_read_rows( ctx.png, sl.ptrs.data(), nullptr, rowN );
 
                 if( m_td )
@@ -1031,20 +1051,21 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
                     m_td->Sync();
                     if( pending )
                     {
-                        sink.Push( slots[pendingSlot].out.data(), pendingRows );
+                        sink.Push( slots[pendingSlot].out.get(), pendingRows );
                         pending = false;
                     }
-                    const auto* srcPtr = sl.src.data();
-                    auto* dstPtr = sl.out.data();
-                    m_td->Queue( [processChunk, srcPtr, dstPtr, rowN] { processChunk( srcPtr, dstPtr, rowN ); } );
+                    const auto* srcPtr = sl.src.get();
+                    auto* dstPtr = sl.out.get();
+                    auto* scratchPtr = sl.scratch.get();
+                    m_td->Queue( [processChunk, srcPtr, dstPtr, scratchPtr, rowN] { processChunk( srcPtr, dstPtr, scratchPtr, rowN ); } );
                     pending = true;
                     pendingSlot = cur;
                     pendingRows = rowN;
                 }
                 else
                 {
-                    processChunk( sl.src.data(), sl.out.data(), rowN );
-                    sink.Push( sl.out.data(), rowN );
+                    processChunk( sl.src.get(), sl.out.get(), sl.scratch.get(), rowN );
+                    sink.Push( sl.out.get(), rowN );
                 }
                 cur ^= 1;
             }
@@ -1052,7 +1073,7 @@ bool PngLoader::LoadChunksHdr( RowSink& sink, Colorspace colorspace )
         if( m_td )
         {
             m_td->Sync();
-            if( pending ) sink.Push( slots[pendingSlot].out.data(), pendingRows );
+            if( pending ) sink.Push( slots[pendingSlot].out.get(), pendingRows );
         }
 
         try

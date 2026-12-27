@@ -479,6 +479,75 @@ void FastU8Range( uint8_t* data, size_t n, const float (*lut)[256], const float*
 #endif
     FastU8Scalar( data, n, lut, mat, encodeLut );
 }
+
+void CodedU8ToFloatRange( const uint8_t* in, float* out, size_t n, const float* lut, const float* mat, bool identity )
+{
+    constexpr float inv = 1.f / 255.f;
+    for( size_t i = 0; i < n; i++ )
+    {
+        const float r = lut[in[0]];
+        const float g = lut[256 + in[1]];
+        const float b = lut[512 + in[2]];
+        if( identity )
+        {
+            out[0] = r;
+            out[1] = g;
+            out[2] = b;
+        }
+        else
+        {
+#if defined __SSE4_1__ && defined __FMA__
+            out[0] = fmaf( mat[0], r, fmaf( mat[1], g, mat[2] * b ) );
+            out[1] = fmaf( mat[3], r, fmaf( mat[4], g, mat[5] * b ) );
+            out[2] = fmaf( mat[6], r, fmaf( mat[7], g, mat[8] * b ) );
+#else
+            out[0] = mat[0] * r + mat[1] * g + mat[2] * b;
+            out[1] = mat[3] * r + mat[4] * g + mat[5] * b;
+            out[2] = mat[6] * r + mat[7] * g + mat[8] * b;
+#endif
+        }
+        out[3] = in[3] * inv;
+        in += 4;
+        out += 4;
+    }
+}
+
+void CodedU16ToFloatRange( const uint8_t* in, float* out, size_t n, const float* lut, const float* mat, bool identity )
+{
+    constexpr float inv = 1.f / 65535.f;
+    constexpr size_t grid = size_t( 1 ) << 16;
+    for( size_t i = 0; i < n; i++ )
+    {
+        const uint32_t rv = ( uint32_t( in[0] ) << 8 ) | in[1];
+        const uint32_t gv = ( uint32_t( in[2] ) << 8 ) | in[3];
+        const uint32_t bv = ( uint32_t( in[4] ) << 8 ) | in[5];
+        const uint32_t av = ( uint32_t( in[6] ) << 8 ) | in[7];
+        const float r = lut[rv];
+        const float g = lut[grid + gv];
+        const float b = lut[2 * grid + bv];
+        if( identity )
+        {
+            out[0] = r;
+            out[1] = g;
+            out[2] = b;
+        }
+        else
+        {
+#if defined __SSE4_1__ && defined __FMA__
+            out[0] = fmaf( mat[0], r, fmaf( mat[1], g, mat[2] * b ) );
+            out[1] = fmaf( mat[3], r, fmaf( mat[4], g, mat[5] * b ) );
+            out[2] = fmaf( mat[6], r, fmaf( mat[7], g, mat[8] * b ) );
+#else
+            out[0] = mat[0] * r + mat[1] * g + mat[2] * b;
+            out[1] = mat[3] * r + mat[4] * g + mat[5] * b;
+            out[2] = mat[6] * r + mat[7] * g + mat[8] * b;
+#endif
+        }
+        out[3] = float( av ) * inv;
+        in += 8;
+        out += 4;
+    }
+}
 }
 
 FastIccTransform::FastIccTransform( cmsHPROFILE profileIn, cmsHPROFILE profileOut )
@@ -521,12 +590,16 @@ FastIccTransform::FastIccTransform( cmsHPROFILE profileIn, cmsHPROFILE profileOu
         ( mo[5] * mo[6] - mo[3] * mo[8] ) / det, ( mo[0] * mo[8] - mo[2] * mo[6] ) / det, ( mo[2] * mo[3] - mo[0] * mo[5] ) / det,
         ( mo[3] * mo[7] - mo[4] * mo[6] ) / det, ( mo[1] * mo[6] - mo[0] * mo[7] ) / det, ( mo[0] * mo[4] - mo[1] * mo[3] ) / det
     };
+    m_matNearIdentity = true;
     for( int r = 0; r < 3; r++ )
     {
         for( int c = 0; c < 3; c++ )
         {
-            m_mat[r*3+c] = static_cast<float>(
+            const auto v = static_cast<float>(
                 inv[r*3] * mr[c] + inv[r*3+1] * mr[3+c] + inv[r*3+2] * mr[6+c] );
+            m_mat[r*3+c] = v;
+            const float want = r == c ? 1.f : 0.f;
+            if( std::fabs( v - want ) > 1e-5f ) m_matNearIdentity = false;
         }
     }
     m_valid = HasLinearTrc( profileOut );
@@ -756,6 +829,61 @@ bool FastIccTransform::RunCodedToU8( TaskDispatch* td, const float* input, uint8
                 CodedToU8Range( input, output, chunk, bits, m_codedLut.data(), m_encodeLut.data(), m_mat );
             } );
             input += chunk * 4;
+            output += chunk * 4;
+            size -= chunk;
+        }
+        td->Sync();
+    }
+    return true;
+}
+
+bool FastIccTransform::PrepareCodedInput( int bits )
+{
+    if( !m_valid ) return false;
+    if( bits != 8 && bits != 16 ) return false;
+    if( m_codedInputBits == bits ) return true;
+    m_codedInputBits = 0;
+
+    const size_t grid = size_t( 1 ) << bits;
+    const float inv = 1.f / float( grid - 1 );
+    m_codedInputLut.resize( 3 * grid );
+    for( size_t c = 0; c < 3; c++ )
+    {
+        auto row = m_codedInputLut.data() + c * grid;
+        for( size_t k = 0; k < grid; k++ )
+        {
+            const float v = float( k ) * inv;
+            row[k] = m_inTrc[c] ? static_cast<float>( cmsEvalToneCurveFloat( m_inTrc[c], v ) ) : v;
+        }
+    }
+    m_codedInputBits = bits;
+    return true;
+}
+
+bool FastIccTransform::RunCodedInput( TaskDispatch* td, const void* input, int bits, float* output, size_t pixels ) const
+{
+    if( !m_valid || m_codedInputBits != bits ) return false;
+
+    const auto* lut = m_codedInputLut.data();
+    const auto run = [lut, mat = m_mat, identity = m_matNearIdentity, bits]( const void* src, float* dst, size_t n )
+    {
+        if( bits == 8 ) CodedU8ToFloatRange( (const uint8_t*)src, dst, n, lut, mat, identity );
+        else CodedU16ToFloatRange( (const uint8_t*)src, dst, n, lut, mat, identity );
+    };
+
+    if( !td )
+    {
+        run( input, output, pixels );
+    }
+    else
+    {
+        const auto* in = (const uint8_t*)input;
+        auto size = pixels;
+        while( size > 0 )
+        {
+            const auto chunk = std::min<size_t>( size, 32 * 1024 );
+            td->Queue( [in, output, chunk, run] { run( in, output, chunk ); } );
+            in += chunk * ( bits == 8 ? 4 : 8 );
             output += chunk * 4;
             size -= chunk;
         }

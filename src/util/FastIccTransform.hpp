@@ -25,6 +25,9 @@ public:
     bool PrepareCoded( int bits );
     bool RunCodedToU8( TaskDispatch* td, const float* input, uint8_t* output, size_t pixels ) const;
 
+    bool PrepareCodedInput( int bits );
+    bool RunCodedInput( TaskDispatch* td, const void* input, int bits, float* output, size_t pixels ) const;
+
     bool PrepareU8();
     bool RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const;
     bool IsIdentityU8() const { return m_u8Identity; }
@@ -44,9 +47,12 @@ private:
     bool m_u8Ready = false;
     bool m_u8Identity = false;
     bool m_encodeLutBuilt = false;
+    bool m_matNearIdentity = false;
     cmsToneCurve* m_inTrc[3] = {};
     cmsToneCurve* m_outTrc[3] = {};
     std::vector<float> m_codedLut;
+    std::vector<float> m_codedInputLut;
     std::vector<uint8_t> m_encodeLut;
     int m_codedBits = 0;
+    int m_codedInputBits = 0;
 };

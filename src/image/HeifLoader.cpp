@@ -1046,13 +1046,16 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
 
         // Apple scales the map to image size before inverting its Rec.709 gamma, so interpolation
         // runs on coded values, see "Applying Apple HDR effect to your photos"
+        half_float::half lut[256];
+        for( size_t i=0; i<256; i++ ) lut[i] = half_float::half( i / 255.f );
+
         std::vector<float> tmp( w * h );
         auto dst = tmp.data();
         for( int y=0; y<h; y++ )
         {
             for( int x=0; x<w; x++ )
             {
-                *dst++ = float( src[y*stride + x] ) / 255.f;
+                *dst++ = lut[src[y*stride + x]];
             }
         }
         heif_image_release( gainMap );

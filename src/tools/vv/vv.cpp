@@ -494,7 +494,7 @@ int main( int argc, char** argv )
                     auto hdr = loader->LoadHdr();
                     if( hdr )
                     {
-                        bitmap = std::make_unique<Bitmap>( hdr->Width(), hdr->Height() );
+                        bitmap = std::make_unique<Bitmap>( hdr->Width(), hdr->Height(), hdr->Orientation() );
 
                         auto src = hdr->Data();
                         auto dst = bitmap->Data();

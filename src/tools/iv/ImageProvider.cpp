@@ -301,7 +301,7 @@ void ImageProvider::Worker()
                 bitmapHdr = loader->LoadHdr( job.hdr ? Colorspace::BT2020 : Colorspace::BT709 );
                 if( bitmapHdr && !job.hdr )
                 {
-                    bitmap = std::make_unique<Bitmap>( bitmapHdr->Width(), bitmapHdr->Height() );
+                    bitmap = std::make_unique<Bitmap>( bitmapHdr->Width(), bitmapHdr->Height(), bitmapHdr->Orientation() );
                     auto src = bitmapHdr->Data();
                     auto dst = bitmap->Data();
                     size_t sz = size_t( bitmapHdr->Width() ) * bitmapHdr->Height();

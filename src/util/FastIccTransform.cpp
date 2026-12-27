@@ -1025,6 +1025,13 @@ bool FastIccTransform::PrepareU8()
 
 bool FastIccTransform::RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const
 {
+    if( !QueueU8( td, data, pixels ) ) return false;
+    if( td ) td->Sync();
+    return true;
+}
+
+bool FastIccTransform::QueueU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const
+{
     if( !m_u8Ready ) return false;
 
     if( !td )
@@ -1043,7 +1050,6 @@ bool FastIccTransform::RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) c
             data += chunk * 4;
             size -= chunk;
         }
-        td->Sync();
     }
     return true;
 }

@@ -1105,12 +1105,13 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     cmsHPROFILE volatile profileOut = nullptr;
     const uint32_t iw = m_cinfo->image_width, ih = m_cinfo->image_height;
     const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( ih, (uint32_t)( 1024 * 1024 / std::max( (size_t)iw * 4, (size_t)1 ) ) ) );
-    std::vector<uint8_t> chunkBuf;
+    std::vector<uint8_t> chunkBufs[2];
     std::vector<JSAMPROW> rowPtrs;
     std::unique_ptr<uint8_t[]> rowBuf;
     try
     {
-        chunkBuf.resize( (size_t)iw * 4 * chunkRows );
+        chunkBufs[0].resize( (size_t)iw * 4 * chunkRows );
+        chunkBufs[1].resize( (size_t)iw * 4 * chunkRows );
         rowPtrs.resize( chunkRows );
         if( !( m_cmyk || extensions ) ) rowBuf.reset( new uint8_t[(size_t)iw * 4 + 1] );
     }
@@ -1131,6 +1132,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
             jpeg_abort( (j_common_ptr)m_cinfo );
             if( fast )
             {
+                if( m_td ) m_td->Sync();
                 FastIccTransform* f = fast;
                 delete f;
             }
@@ -1176,36 +1178,61 @@ bool JpgLoader::LoadChunks( RowSink& sink )
 
             const auto comps = m_cinfo->output_components;
 
-            auto emitChunk = [&]( uint32_t n ) {
-                if( fast && !identity ) fast->RunU8( m_td, chunkBuf.data(), PixelCount( width, n ) );
-                else if( transform ) CmsTransform( m_td, transform, chunkBuf.data(), chunkBuf.data(), PixelCount( width, n ) );
+            const bool pipeline = m_td && fast && !identity;
+            int slot = 0;
+            int pendingSlot = -1;
+            uint32_t pendingRows = 0;
+
+            auto flushPending = [&] {
+                if( pendingSlot < 0 ) return;
+                m_td->Sync();
+                uint8_t* buf = chunkBufs[pendingSlot].data();
                 if( m_cmyk )
                 {
-                    for( uint32_t i = 3; i < (size_t)width * n * 4; i += 4 ) chunkBuf[i] = 0xFF;
+                    for( uint32_t i = 3; i < (size_t)width * pendingRows * 4; i += 4 ) buf[i] = 0xFF;
                 }
-                sink.Push( chunkBuf.data(), n );
+                sink.Push( buf, pendingRows );
+                pendingSlot = -1;
+            };
+
+            auto processChunk = [&]( uint32_t n, int curSlot ) {
+                uint8_t* buf = chunkBufs[curSlot].data();
+                if( pipeline )
+                {
+                    fast->QueueU8( m_td, buf, PixelCount( width, n ) );
+                    pendingSlot = curSlot;
+                    pendingRows = n;
+                }
+                else
+                {
+                    if( fast && !identity ) fast->RunU8( nullptr, buf, PixelCount( width, n ) );
+                    else if( transform ) CmsTransform( m_td, transform, buf, buf, PixelCount( width, n ) );
+                    if( m_cmyk )
+                    {
+                        for( uint32_t i = 3; i < (size_t)width * n * 4; i += 4 ) buf[i] = 0xFF;
+                    }
+                    sink.Push( buf, n );
+                }
             };
 
             while( m_cinfo->output_scanline < m_cinfo->output_height )
             {
                 const uint32_t want = std::min( chunkRows, height - m_cinfo->output_scanline );
+                uint8_t* buf = chunkBufs[slot].data();
+                uint32_t n = 0;
                 if( m_cmyk || extensions )
                 {
-                    for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = chunkBuf.data() + (size_t)i * width * 4;
-                    uint32_t n = 0;
+                    for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = buf + (size_t)i * width * 4;
                     while( n < want )
                     {
                         const JDIMENSION got = jpeg_read_scanlines( m_cinfo, rowPtrs.data() + n, want - n );
                         if( got == 0 ) break;
                         n += (uint32_t)got;
                     }
-                    if( n == 0 ) break;
-                    emitChunk( n );
                 }
                 else
                 {
-                    uint8_t* ptr = chunkBuf.data();
-                    uint32_t n = 0;
+                    uint8_t* ptr = buf;
                     while( n < want )
                     {
                         auto single = rowBuf.get();
@@ -1233,10 +1260,13 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                         }
                         n++;
                     }
-                    if( n == 0 ) break;
-                    emitChunk( n );
                 }
+                if( n == 0 ) break;
+                flushPending();
+                processChunk( n, slot );
+                slot ^= 1;
             }
+            flushPending();
 
             jpeg_finish_decompress( m_cinfo );
 

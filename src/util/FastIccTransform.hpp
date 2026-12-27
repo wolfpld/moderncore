@@ -31,6 +31,7 @@ public:
 
     bool PrepareU8();
     bool RunU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const;
+    bool QueueU8( TaskDispatch* td, uint8_t* data, size_t pixels ) const;
     bool IsIdentityU8() const { return m_u8Identity; }
 
     explicit operator bool() const { return m_valid; }

@@ -110,29 +110,6 @@ void AppendBE32( std::vector<char>& buf, uint32_t value )
     buf.push_back( char( value ) );
 }
 
-uint32_t PngCrcUpdate( uint32_t crc, const uint8_t* data, size_t size )
-{
-    static const std::array<uint32_t, 256> table = [] {
-        std::array<uint32_t, 256> ret;
-        for( uint32_t i = 0; i < 256; i++ )
-        {
-            uint32_t c = i;
-            for( int k = 0; k < 8; k++ )
-            {
-                c = ( c & 1 ) ? 0xEDB88320u ^ ( c >> 1 ) : c >> 1;
-            }
-            ret[i] = c;
-        }
-        return ret;
-    }();
-
-    for( size_t i = 0; i < size; i++ )
-    {
-        crc = table[( crc ^ data[i] ) & 0xFF] ^ ( crc >> 8 );
-    }
-    return crc;
-}
-
 bool AppendPngChunk( std::vector<char>& out, const char* name, const uint8_t* data, size_t size )
 {
     if( size > std::numeric_limits<uint32_t>::max() ) return false;
@@ -142,11 +119,10 @@ bool AppendPngChunk( std::vector<char>& out, const char* name, const uint8_t* da
 
     if( size > 0 ) out.insert( out.end(), (const char*)data, (const char*)data + size );
 
-    uint32_t crc = 0xFFFFFFFFu;
-    crc = PngCrcUpdate( crc, (const uint8_t*)name, 4 );
-    crc = PngCrcUpdate( crc, data, size );
-    crc ^= 0xFFFFFFFFu;
-    AppendBE32( out, crc );
+    uLong crc = crc32( 0L, Z_NULL, 0 );
+    crc = crc32( crc, (const Bytef*)name, 4 );
+    if( size > 0 ) crc = crc32( crc, data, uInt( size ) );
+    AppendBE32( out, uint32_t( crc ) );
     return true;
 }
 

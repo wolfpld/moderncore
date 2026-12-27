@@ -167,7 +167,7 @@ struct SequenceProbe
 };
 }
 
-static SequenceProbe ProbeSequence( const char* data, size_t size )
+static SequenceProbe ProbeSequence( const char* data, size_t size, int codecThreads )
 {
     SequenceProbe result;
     heif_context* ctx = heif_context_alloc();
@@ -187,6 +187,7 @@ static SequenceProbe ProbeSequence( const char* data, size_t size )
     auto* opts = heif_decoding_options_alloc();
     opts->ignore_sequence_editlist = 1;
     opts->output_image_nclx_profile_passthrough = 1;
+    opts->num_codec_threads = codecThreads;
 
     heif_image* image = nullptr;
     const auto err = heif_track_decode_next_image( track, &image, heif_colorspace_YCbCr, heif_chroma_444, opts );
@@ -250,11 +251,20 @@ HeifLoader::HeifLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator ton
     , m_linearizeFirst( false )
     , m_limited( false )
     , m_td( td )
+    , m_threads( td ? int( std::max<size_t>( 1, td->NumWorkers() + 1 ) ) : 1 )
+    , m_codecThreads( 1 )
+    , m_avif( false )
 {
     fseek( *m_file, 0, SEEK_SET );
     uint8_t hdr[12];
     const auto read = fread( hdr, 1, 12, *m_file );
     m_valid = IsSupportedHeifFiletype( hdr, read );
+    if( m_valid )
+    {
+        const char* mime = heif_get_file_mime_type( hdr, read );
+        m_avif = mime && ( strcmp( mime, "image/avif" ) == 0 || strcmp( mime, "image/avif-sequence" ) == 0 );
+    }
+    m_codecThreads = m_avif ? 0 : m_threads;
 }
 
 HeifLoader::~HeifLoader()
@@ -295,7 +305,7 @@ bool HeifLoader::IsHdr()
     {
         if( !m_sequenceProbeKnown )
         {
-            const auto probe = ProbeSequence( m_buf->data(), m_buf->size() );
+            const auto probe = ProbeSequence( m_buf->data(), m_buf->size(), m_codecThreads );
             m_sequenceProbeKnown = probe.ok;
             m_sequenceHdr = probe.hdr;
             m_sequenceRgb = probe.rgb;
@@ -554,6 +564,17 @@ bool HeifLoader::Open()
         return false;
     }
 
+    const auto handlePixels = int64_t( heif_image_handle_get_width( m_handle ) ) * heif_image_handle_get_height( m_handle );
+    if( m_threads > 1 && handlePixels >= 8 * 1024 * 1024 )
+    {
+        heif_image_tiling tiling{};
+        if( heif_image_handle_get_image_tiling( m_handle, 1, &tiling ).code == heif_error_Ok &&
+            ( tiling.num_columns > 1 || tiling.num_rows > 1 ) )
+        {
+            heif_context_set_max_decoding_threads( m_ctx, m_threads );
+        }
+    }
+
     err = heif_image_handle_get_nclx_color_profile( m_handle, &m_nclx );
     if( err.code == heif_error_Color_profile_does_not_exist ) mclog( LogLevel::Info, "HEIF: No handle-level nclx color profile found" );
 
@@ -690,6 +711,7 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
     const auto rgbChroma = m_handle && heif_image_handle_has_alpha_channel( m_handle ) ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RRGGBB_LE;
     auto* opts = heif_decoding_options_alloc();
     opts->output_image_nclx_profile_passthrough = 1;
+    opts->num_codec_threads = m_codecThreads;
     auto err = heif_decode_image( m_handle, &m_image, m_rgb ? heif_colorspace_RGB : heif_colorspace_YCbCr,
         m_rgb ? rgbChroma : heif_chroma_444, opts );
     heif_decoding_options_free( opts );
@@ -710,6 +732,7 @@ bool HeifLoader::SetupDecode( bool hdr, Colorspace colorspace )
         m_image = nullptr;
         opts = heif_decoding_options_alloc();
         opts->output_image_nclx_profile_passthrough = 1;
+        opts->num_codec_threads = m_codecThreads;
         err = heif_decode_image( m_handle, &m_image, heif_colorspace_RGB, rgbChroma, opts );
         heif_decoding_options_free( opts );
         if( err.code != heif_error_Ok ) return false;
@@ -1030,7 +1053,10 @@ bool HeifLoader::ConfigureDecode( bool hdr, Colorspace colorspace, bool allowGai
     if( hdr && hasGainMap )
     {
         heif_image* gainMap;
-        const auto err = heif_decode_image( m_handleGainMap, &gainMap, heif_colorspace_monochrome, heif_chroma_monochrome, nullptr );
+        auto* gmOpts = heif_decoding_options_alloc();
+        gmOpts->num_codec_threads = m_codecThreads;
+        const auto err = heif_decode_image( m_handleGainMap, &gainMap, heif_colorspace_monochrome, heif_chroma_monochrome, gmOpts );
+        heif_decoding_options_free( gmOpts );
         if( err.code != heif_error_Ok ) return false;
 
         int stride;
@@ -1162,6 +1188,7 @@ heif_image* HeifLoader::DecodeSequenceFirstImage( heif_track*& track, heif_decod
     }
     opts->ignore_sequence_editlist = 1;
     opts->output_image_nclx_profile_passthrough = 1;
+    opts->num_codec_threads = m_codecThreads;
 
     const bool hasAlpha = heif_track_has_alpha_channel( track );
 

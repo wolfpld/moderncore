@@ -116,4 +116,7 @@ private:
     std::optional<FastIccTransform> m_fast;
 
     TaskDispatch* m_td;
+    int m_threads;
+    int m_codecThreads;
+    bool m_avif;
 };

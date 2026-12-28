@@ -7,6 +7,7 @@
 #include "DdsLoader.hpp"
 #include "BitmapAccumSink.hpp"
 #include "TonemappingSink.hpp"
+#include "image/RawPixelFormat.hpp"
 #include "image/block/BlockDecode.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
@@ -253,6 +254,7 @@ DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_format( BlockFormat::BC1 )
     , m_offset( 0 )
     , m_rawDesc{}
+    , m_premultipliedAlpha( false )
 {
     fseek( *m_file, 0, SEEK_SET );
     uint32_t magic;
@@ -278,8 +280,18 @@ DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
             m_format = BlockFormat::BC1;
             m_offset = 128;
             break;
+        case 0x32545844:    // DXT2 / premultiplied BC2
+            m_format = BlockFormat::BC2;
+            m_premultipliedAlpha = true;
+            m_offset = 128;
+            break;
         case 0x33545844:    // DXT3 / BC2
             m_format = BlockFormat::BC2;
+            m_offset = 128;
+            break;
+        case 0x34545844:    // DXT4 / premultiplied BC3
+            m_format = BlockFormat::BC3;
+            m_premultipliedAlpha = true;
             m_offset = 128;
             break;
         case 0x35545844:    // DXT5 / BC3
@@ -307,8 +319,10 @@ DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         case 0x30315844:    // DX10
         {
             fseek( *m_file, 128, SEEK_SET );
-            uint32_t dxgiFormat;
-            if( fread( &dxgiFormat, 1, 4, *m_file ) != 4 ) return;
+            uint32_t dxHeader[5];
+            if( fread( dxHeader, 1, sizeof( dxHeader ), *m_file ) != sizeof( dxHeader ) ) return;
+            const uint32_t dxgiFormat = dxHeader[0];
+            if( ( dxHeader[4] & 0x7 ) == 2 ) m_premultipliedAlpha = true;
             switch( dxgiFormat )
             {
             case 71:    // BC1_UNORM
@@ -521,6 +535,7 @@ std::unique_ptr<Bitmap> DdsLoader::Load()
                 }
             }
         }
+        if( m_premultipliedAlpha ) UnpremultiplyAlpha( bmp->Data(), width, height );
         return bmp;
     }
 
@@ -542,6 +557,7 @@ std::unique_ptr<Bitmap> DdsLoader::Load()
 
     auto bmp = std::make_unique<Bitmap>( width, height );
     if( !DecodeSurface( surface, bmp->Data(), width * 4 ) ) return nullptr;
+    if( m_premultipliedAlpha ) UnpremultiplyAlpha( bmp->Data(), width, height );
     return bmp;
 }
 

@@ -65,4 +65,5 @@ private:
     BlockFormat m_format;
     uint32_t m_offset;
     DdsRawFormatDesc m_rawDesc;
+    bool m_premultipliedAlpha;
 };

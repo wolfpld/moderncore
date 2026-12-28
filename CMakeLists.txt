@@ -280,6 +280,7 @@ set(MCOREIMAGE_SRC
     src/image/ImageLoader.cpp
     src/image/JpgLoader.cpp
     src/image/JxlLoader.cpp
+    src/image/KtxLoader.cpp
     src/image/PcxLoader.cpp
     src/image/PngLoader.cpp
     src/image/BitmapAccumSink.cpp

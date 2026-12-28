@@ -384,6 +384,7 @@ std::unique_ptr<BitmapHdr> DdsLoader::LoadHdr( Colorspace colorspace )
 
         auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace );
         DecodeRawHdrSurface( (const uint8_t*)buf.data() + m_offset, rowPitch, width, height, m_rawDesc, hdr->Data() );
+        if( m_premultipliedAlpha ) UnpremultiplyAlphaHdr( hdr->Data(), width, height );
         return hdr;
     }
 
@@ -405,5 +406,6 @@ std::unique_ptr<BitmapHdr> DdsLoader::LoadHdr( Colorspace colorspace )
 
     auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace );
     if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), width * 8 ) ) return nullptr;
+    if( m_premultipliedAlpha ) UnpremultiplyAlphaHdr( hdr->Data(), width, height );
     return hdr;
 }

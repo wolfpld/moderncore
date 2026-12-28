@@ -254,6 +254,25 @@ inline void UnpremultiplyAlpha( uint8_t* rgba, uint32_t width, uint32_t height )
     }
 }
 
+inline void UnpremultiplyAlphaHdr( half_float::half* rgba, uint32_t width, uint32_t height )
+{
+    const size_t pixels = size_t( width ) * height;
+    for( size_t i = 0; i < pixels; ++i )
+    {
+        half_float::half* p = rgba + i * 4;
+        const float a = float( p[3] );
+        if( a == 0.f )
+        {
+            p[0] = half_float::half( 0.f );
+            p[1] = half_float::half( 0.f );
+            p[2] = half_float::half( 0.f );
+            continue;
+        }
+        if( a == 1.f ) continue;
+        for( int c = 0; c < 3; ++c ) p[c] = half_float::half( float( p[c] ) / a );
+    }
+}
+
 inline void DecodeRawHdrSurface( const uint8_t* src, size_t rowPitch, uint32_t width, uint32_t height,
                                  const RawFormatDesc& desc, half_float::half* dst )
 {

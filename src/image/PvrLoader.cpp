@@ -19,6 +19,7 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_format( BlockFormat::BC1 )
     , m_v2( false )
     , m_premultipliedAlpha( false )
+    , m_flipHorizontal( false )
     , m_flipVertical( false )
 {
     fseek( *m_file, 0, SEEK_SET );
@@ -70,6 +71,11 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
 
     if( magic != 0x03525650 ) return;
 
+    fseek( *m_file, 4, SEEK_SET );
+    uint32_t flags;
+    if( fread( &flags, 1, 4, *m_file ) != 4 ) return;
+    if( flags & 0x02 ) m_premultipliedAlpha = true;
+
     fseek( *m_file, 4*2, SEEK_SET );
     uint32_t format;
     if( fread( &format, 1, 4, *m_file ) != 4 ) return;
@@ -90,8 +96,16 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     case 7:     // DXT1 / BC1
         m_format = BlockFormat::BC1;
         break;
+    case 8:     // DXT2 / premultiplied BC2
+        m_format = BlockFormat::BC2;
+        m_premultipliedAlpha = true;
+        break;
     case 9:     // DXT3 / BC2
         m_format = BlockFormat::BC2;
+        break;
+    case 10:    // DXT4 / premultiplied BC3
+        m_format = BlockFormat::BC3;
+        m_premultipliedAlpha = true;
         break;
     case 11:    // DXT5 / BC3
         m_format = BlockFormat::BC3;
@@ -148,6 +162,41 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         break;
     default:
         return;
+    }
+
+    fseek( *m_file, 48, SEEK_SET );
+    uint32_t metaDataSize;
+    if( fread( &metaDataSize, 1, 4, *m_file ) == 4 && metaDataSize > 0 )
+    {
+        fseek( *m_file, 52, SEEK_SET );
+        uint32_t consumed = 0;
+        while( consumed + 12 <= metaDataSize )
+        {
+            uint8_t chunk[12];
+            if( fread( chunk, 1, sizeof( chunk ), *m_file ) != sizeof( chunk ) ) break;
+            uint32_t key, dataSize;
+            memcpy( &key, chunk + 4, 4 );
+            memcpy( &dataSize, chunk + 8, 4 );
+            consumed += 12;
+            if( dataSize > metaDataSize - consumed ) break;
+
+            static constexpr uint8_t pvr3FourCC[4] = { 'P', 'V', 'R', 3 };
+            if( memcmp( chunk, pvr3FourCC, 4 ) == 0 && key == 3 && dataSize >= 3 )
+            {
+                uint8_t orientation[3];
+                if( fread( orientation, 1, sizeof( orientation ), *m_file ) == sizeof( orientation ) )
+                {
+                    if( orientation[0] ) m_flipHorizontal = true;
+                    if( orientation[1] ) m_flipVertical = true;
+                }
+                if( dataSize > 3 ) fseek( *m_file, long( dataSize - 3 ), SEEK_CUR );
+            }
+            else
+            {
+                fseek( *m_file, long( dataSize ), SEEK_CUR );
+            }
+            consumed += dataSize;
+        }
     }
 
     m_valid = true;
@@ -212,6 +261,7 @@ std::unique_ptr<Bitmap> PvrLoader::Load()
 
     auto bmp = std::make_unique<Bitmap>( width, height );
     if( !DecodeSurface( surface, bmp->Data(), width * 4 ) ) return nullptr;
+    if( m_flipHorizontal ) bmp->FlipHorizontal();
     if( m_flipVertical ) bmp->FlipVertical();
     if( m_premultipliedAlpha ) UnpremultiplyAlpha( bmp->Data(), width, height );
     return bmp;
@@ -246,6 +296,8 @@ std::unique_ptr<BitmapHdr> PvrLoader::LoadHdr( Colorspace colorspace )
 
     auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace );
     if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), width * 8 ) ) return nullptr;
+    if( m_flipHorizontal ) hdr->FlipHorizontal();
     if( m_flipVertical ) hdr->FlipVertical();
+    if( m_premultipliedAlpha ) UnpremultiplyAlphaHdr( hdr->Data(), width, height );
     return hdr;
 }

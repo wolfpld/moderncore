@@ -1,13 +1,18 @@
 #include "PvrLoader.hpp"
+#include "BitmapAccumSink.hpp"
+#include "TonemappingSink.hpp"
 #include "image/block/BlockDecode.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
 
-PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file )
+PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_file( std::move( file ) )
+    , m_tonemap( tonemap )
+    , m_td( td )
 {
     fseek( *m_file, 0, SEEK_SET );
     uint32_t magic;
@@ -68,6 +73,16 @@ bool PvrLoader::IsValid() const
     return m_valid;
 }
 
+bool PvrLoader::IsHdr()
+{
+    return m_valid && Describe( m_format ).pixelFormat == PixelFormat::RGBA16F;
+}
+
+bool PvrLoader::PreferHdr()
+{
+    return IsHdr();
+}
+
 bool PvrLoader::IsValidSignature( const uint8_t* buf, size_t size )
 {
     if( size < 4 ) return false;
@@ -77,6 +92,14 @@ bool PvrLoader::IsValidSignature( const uint8_t* buf, size_t size )
 std::unique_ptr<Bitmap> PvrLoader::Load()
 {
     CheckPanic( m_valid, "Invalid PVR file" );
+
+    if( IsHdr() )
+    {
+        BitmapAccumSink acc;
+        TonemappingSink tone( acc, m_tonemap, m_td );
+        if( !LoadChunksHdr( tone, Colorspace::BT709 ) ) return nullptr;
+        return acc.TakeBitmap();
+    }
 
     FileBuffer buf( m_file );
     if( buf.size() < 52 ) return nullptr;
@@ -103,4 +126,36 @@ std::unique_ptr<Bitmap> PvrLoader::Load()
     auto bmp = std::make_unique<Bitmap>( width, height );
     if( !DecodeSurface( surface, bmp->Data(), width * 4 ) ) return nullptr;
     return bmp;
+}
+
+std::unique_ptr<BitmapHdr> PvrLoader::LoadHdr( Colorspace colorspace )
+{
+    CheckPanic( m_valid, "Invalid PVR file" );
+    if( !IsHdr() ) return nullptr;
+
+    FileBuffer buf( m_file );
+    if( buf.size() < 52 ) return nullptr;
+
+    const auto ptr = (const uint32_t*)buf.data();
+    const uint32_t width = *( ptr + 7 );
+    const uint32_t height = *( ptr + 6 );
+    if( width == 0 || height == 0 || width > UINT32_MAX / 8 ) return nullptr;
+
+    const size_t offset = 52 + size_t( *( ptr + 12 ) );
+    if( offset > buf.size() ) return nullptr;
+
+    const auto& desc = Describe( m_format );
+    CompressedSurface surface {
+        .width = width,
+        .height = height,
+        .format = m_format,
+        .blocks = (const uint8_t*)buf.data() + offset,
+        .size = buf.size() - offset,
+        .rowPitch = BlockRowPitch( desc, width ),
+    };
+    if( !ValidateSurface( surface ) ) return nullptr;
+
+    auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace );
+    if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), width * 8 ) ) return nullptr;
+    return hdr;
 }

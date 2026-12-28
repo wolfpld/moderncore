@@ -138,9 +138,9 @@ std::unique_ptr<ImageLoader> GetImageLoader( const char* path, ToneMap::Operator
     if( auto loader = CheckImageLoader<JxlLoader>( buf, sz, file, td ); loader ) return loader;
     if( auto loader = CheckImageLoader<WebpLoader>( buf, sz, file ); loader ) return loader;
     if( auto loader = CheckImageLoader<HeifLoader>( buf, sz, file, tonemap, td ); loader ) return loader;
-    if( auto loader = CheckImageLoader<PvrLoader>( buf, sz, file ); loader ) return loader;
-    if( auto loader = CheckImageLoader<DdsLoader>( buf, sz, file ); loader ) return loader;
-    if( auto loader = CheckImageLoader<KtxLoader>( buf, sz, file ); loader ) return loader;
+    if( auto loader = CheckImageLoader<PvrLoader>( buf, sz, file, tonemap, td ); loader ) return loader;
+    if( auto loader = CheckImageLoader<DdsLoader>( buf, sz, file, tonemap, td ); loader ) return loader;
+    if( auto loader = CheckImageLoader<KtxLoader>( buf, sz, file, tonemap, td ); loader ) return loader;
     if( auto loader = CheckImageLoader<PcxLoader>( buf, sz, file ); loader ) return loader;
     if( auto loader = CheckImageLoader<DicomLoader>( file ); loader ) return loader;
     if( auto loader = CheckImageLoader<GifLoader>( buf, sz, file ); loader ) return loader;

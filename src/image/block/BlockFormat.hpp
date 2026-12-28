@@ -29,12 +29,19 @@ enum class Channels : uint8_t
     RGBA,
 };
 
+enum class PixelFormat : uint8_t
+{
+    RGBA8,
+    RGBA16F,
+};
+
 struct BlockFormatDesc
 {
     uint8_t blockW;
     uint8_t blockH;
     uint8_t bytesPerBlock;
     Channels channels;
+    PixelFormat pixelFormat;
 };
 
 struct CompressedSurface

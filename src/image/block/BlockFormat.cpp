@@ -3,20 +3,20 @@
 #include "image/block/BlockFormat.hpp"
 
 static constexpr BlockFormatDesc g_blockFormatDesc[] = {
-    { 4, 4, 8,  Channels::RGBA },   // BC1
-    { 4, 4, 8,  Channels::RGB },    // BC1 RGB
-    { 4, 4, 16, Channels::RGBA },   // BC2
-    { 4, 4, 16, Channels::RGBA },   // BC3
-    { 4, 4, 8,  Channels::R },      // BC4
-    { 4, 4, 8,  Channels::R },      // BC4 SNORM
-    { 4, 4, 16, Channels::RG },     // BC5
-    { 4, 4, 16, Channels::RG },     // BC5 SNORM
-    { 4, 4, 16, Channels::RGBA },   // BC7
-    { 4, 4, 8,  Channels::RGB },    // ETC1 RGB
-    { 4, 4, 8,  Channels::RGB },    // ETC2 RGB
-    { 4, 4, 16, Channels::RGBA },   // ETC2 RGBA
-    { 4, 4, 8,  Channels::R },      // ETC2 R11
-    { 4, 4, 16, Channels::RG },     // ETC2 RG11
+    { 4, 4, 8,  Channels::RGBA, PixelFormat::RGBA8 },    // BC1
+    { 4, 4, 8,  Channels::RGB,  PixelFormat::RGBA8 },    // BC1 RGB
+    { 4, 4, 16, Channels::RGBA, PixelFormat::RGBA8 },    // BC2
+    { 4, 4, 16, Channels::RGBA, PixelFormat::RGBA8 },    // BC3
+    { 4, 4, 8,  Channels::R,    PixelFormat::RGBA8 },    // BC4
+    { 4, 4, 8,  Channels::R,    PixelFormat::RGBA8 },    // BC4 SNORM
+    { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // BC5
+    { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // BC5 SNORM
+    { 4, 4, 16, Channels::RGBA, PixelFormat::RGBA8 },    // BC7
+    { 4, 4, 8,  Channels::RGB,  PixelFormat::RGBA8 },    // ETC1 RGB
+    { 4, 4, 8,  Channels::RGB,  PixelFormat::RGBA8 },    // ETC2 RGB
+    { 4, 4, 16, Channels::RGBA, PixelFormat::RGBA8 },    // ETC2 RGBA
+    { 4, 4, 8,  Channels::R,    PixelFormat::RGBA8 },    // ETC2 R11
+    { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // ETC2 RG11
 };
 
 static constexpr size_t kBlockFormatCount = sizeof( g_blockFormatDesc ) / sizeof( g_blockFormatDesc[0] );

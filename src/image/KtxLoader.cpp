@@ -1,8 +1,11 @@
 #include <string.h>
 
 #include "KtxLoader.hpp"
+#include "BitmapAccumSink.hpp"
+#include "TonemappingSink.hpp"
 #include "image/block/BlockDecode.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
@@ -132,9 +135,11 @@ static bool MapKtx2Format( uint32_t format, BlockFormat& out )
     }
 }
 
-KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file )
+KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_file( std::move( file ) )
+    , m_tonemap( tonemap )
+    , m_td( td )
 {
     uint8_t identifier[12];
     fseek( *m_file, 0, SEEK_SET );
@@ -231,9 +236,27 @@ bool KtxLoader::IsValid() const
     return m_valid;
 }
 
+bool KtxLoader::IsHdr()
+{
+    return m_valid && Describe( m_format ).pixelFormat == PixelFormat::RGBA16F;
+}
+
+bool KtxLoader::PreferHdr()
+{
+    return IsHdr();
+}
+
 std::unique_ptr<Bitmap> KtxLoader::Load()
 {
     CheckPanic( m_valid, "Invalid KTX file" );
+
+    if( IsHdr() )
+    {
+        BitmapAccumSink acc;
+        TonemappingSink tone( acc, m_tonemap, m_td );
+        if( !LoadChunksHdr( tone, Colorspace::BT709 ) ) return nullptr;
+        return acc.TakeBitmap();
+    }
 
     FileBuffer buf( m_file );
     if( buf.size() < m_offset || m_size > buf.size() - m_offset ) return nullptr;
@@ -253,4 +276,29 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
     auto bmp = std::make_unique<Bitmap>( m_width, m_height );
     if( !DecodeSurface( surface, bmp->Data(), m_width * 4 ) ) return nullptr;
     return bmp;
+}
+
+std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
+{
+    CheckPanic( m_valid, "Invalid KTX file" );
+    if( !IsHdr() ) return nullptr;
+
+    FileBuffer buf( m_file );
+    if( buf.size() < m_offset || m_size > buf.size() - m_offset ) return nullptr;
+    if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 8 ) return nullptr;
+
+    const auto& desc = Describe( m_format );
+    CompressedSurface surface {
+        .width = m_width,
+        .height = m_height,
+        .format = m_format,
+        .blocks = (const uint8_t*)buf.data() + m_offset,
+        .size = m_size,
+        .rowPitch = BlockRowPitch( desc, m_width ),
+    };
+    if( !ValidateSurface( surface ) ) return nullptr;
+
+    auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
+    if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), m_width * 8 ) ) return nullptr;
+    return hdr;
 }

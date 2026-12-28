@@ -1,13 +1,18 @@
 #include "DdsLoader.hpp"
+#include "BitmapAccumSink.hpp"
+#include "TonemappingSink.hpp"
 #include "image/block/BlockDecode.hpp"
 #include "util/Bitmap.hpp"
+#include "util/BitmapHdr.hpp"
 #include "util/FileBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Panic.hpp"
 
-DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file )
+DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_file( std::move( file ) )
+    , m_tonemap( tonemap )
+    , m_td( td )
 {
     fseek( *m_file, 0, SEEK_SET );
     uint32_t magic;
@@ -106,9 +111,27 @@ bool DdsLoader::IsValid() const
     return m_valid;
 }
 
+bool DdsLoader::IsHdr()
+{
+    return m_valid && Describe( m_format ).pixelFormat == PixelFormat::RGBA16F;
+}
+
+bool DdsLoader::PreferHdr()
+{
+    return IsHdr();
+}
+
 std::unique_ptr<Bitmap> DdsLoader::Load()
 {
     CheckPanic( m_valid, "Invalid DDS file" );
+
+    if( IsHdr() )
+    {
+        BitmapAccumSink acc;
+        TonemappingSink tone( acc, m_tonemap, m_td );
+        if( !LoadChunksHdr( tone, Colorspace::BT709 ) ) return nullptr;
+        return acc.TakeBitmap();
+    }
 
     FileBuffer buf( m_file );
     if( buf.size() < m_offset ) return nullptr;
@@ -132,4 +155,33 @@ std::unique_ptr<Bitmap> DdsLoader::Load()
     auto bmp = std::make_unique<Bitmap>( width, height );
     if( !DecodeSurface( surface, bmp->Data(), width * 4 ) ) return nullptr;
     return bmp;
+}
+
+std::unique_ptr<BitmapHdr> DdsLoader::LoadHdr( Colorspace colorspace )
+{
+    CheckPanic( m_valid, "Invalid DDS file" );
+    if( !IsHdr() ) return nullptr;
+
+    FileBuffer buf( m_file );
+    if( buf.size() < m_offset ) return nullptr;
+
+    const auto ptr = (const uint32_t*)buf.data();
+    const uint32_t width = ptr[4];
+    const uint32_t height = ptr[3];
+    if( width == 0 || height == 0 || width > UINT32_MAX / 8 ) return nullptr;
+
+    const auto& desc = Describe( m_format );
+    CompressedSurface surface {
+        .width = width,
+        .height = height,
+        .format = m_format,
+        .blocks = (const uint8_t*)buf.data() + m_offset,
+        .size = buf.size() - m_offset,
+        .rowPitch = BlockRowPitch( desc, width ),
+    };
+    if( !ValidateSurface( surface ) ) return nullptr;
+
+    auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace );
+    if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), width * 8 ) ) return nullptr;
+    return hdr;
 }

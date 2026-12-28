@@ -25,6 +25,9 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file )
     case 7:     // DXT1 / BC1
         m_format = BlockFormat::BC1;
         break;
+    case 9:     // DXT3 / BC2
+        m_format = BlockFormat::BC2;
+        break;
     case 11:    // DXT5 / BC3
         m_format = BlockFormat::BC3;
         break;

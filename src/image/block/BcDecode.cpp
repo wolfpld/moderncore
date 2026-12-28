@@ -404,6 +404,9 @@ void DecodeBcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uin
         DecodeBc1Part( d, dst, width, true );
         break;
     }
+    case BlockFormat::BC2:
+        bcdec_bc2( block, dst, int( width * 4 ) );
+        break;
     case BlockFormat::BC3:
     {
         uint64_t a, d;

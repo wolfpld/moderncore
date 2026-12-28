@@ -9,6 +9,7 @@ static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst
     {
     case BlockFormat::BC1:
     case BlockFormat::BC1_RGB:
+    case BlockFormat::BC2:
     case BlockFormat::BC3:
     case BlockFormat::BC4:
     case BlockFormat::BC5:

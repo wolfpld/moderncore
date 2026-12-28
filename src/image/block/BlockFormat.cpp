@@ -22,9 +22,42 @@ static constexpr BlockFormatDesc g_blockFormatDesc[] = {
     { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // ETC2 RG11
     { 4, 4, 8,  Channels::R,    PixelFormat::RGBA8 },    // ETC2 R11 SNORM
     { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // ETC2 RG11 SNORM
+#define ASTC_DESCS( w, h ) \
+    { w, h, 16, Channels::RGBA, PixelFormat::RGBA8 }, \
+    { w, h, 16, Channels::RGBA, PixelFormat::RGBA8 }, \
+    { w, h, 16, Channels::RGBA, PixelFormat::RGBA16F },
+    ASTC_DESCS( 4, 4 )
+    ASTC_DESCS( 5, 4 )
+    ASTC_DESCS( 5, 5 )
+    ASTC_DESCS( 6, 5 )
+    ASTC_DESCS( 6, 6 )
+    ASTC_DESCS( 8, 5 )
+    ASTC_DESCS( 8, 6 )
+    ASTC_DESCS( 8, 8 )
+    ASTC_DESCS( 10, 5 )
+    ASTC_DESCS( 10, 6 )
+    ASTC_DESCS( 10, 8 )
+    ASTC_DESCS( 10, 10 )
+    ASTC_DESCS( 12, 10 )
+    ASTC_DESCS( 12, 12 )
+#undef ASTC_DESCS
 };
 
 static constexpr size_t kBlockFormatCount = sizeof( g_blockFormatDesc ) / sizeof( g_blockFormatDesc[0] );
+static_assert( kBlockFormatCount == size_t( BlockFormat::ASTC_12x12_SFLOAT ) + 1 );
+static_assert( size_t( BlockFormat::ASTC_4x4_UNORM ) + 14 * 3 == size_t( BlockFormat::ASTC_12x12_SFLOAT ) + 1 );
+
+BlockFormat AstcFormat( uint32_t footprintIndex, AstcMode mode )
+{
+    assert( footprintIndex < 14 );
+    if( footprintIndex >= 14 ) footprintIndex = 13;
+
+    uint32_t modeIndex = uint32_t( mode );
+    assert( modeIndex < 3 );
+    if( modeIndex >= 3 ) modeIndex = 2;
+
+    return BlockFormat( uint8_t( BlockFormat::ASTC_4x4_UNORM ) + footprintIndex * 3 + modeIndex );
+}
 
 bool IsValidBlockFormat( BlockFormat format )
 {

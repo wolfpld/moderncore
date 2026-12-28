@@ -268,6 +268,7 @@ endif()
 
 set(MCOREIMAGE_SRC
     contrib/bcdec.c
+    src/image/block/AstcDecode.cpp
     src/image/block/BcDecode.cpp
     src/image/block/BlockDecode.cpp
     src/image/block/BlockFormat.cpp

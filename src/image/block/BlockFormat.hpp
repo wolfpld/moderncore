@@ -24,6 +24,48 @@ enum class BlockFormat : uint8_t
     ETC2_RG11,
     ETC2_R11_SNORM,
     ETC2_RG11_SNORM,
+    ASTC_4x4_UNORM,
+    ASTC_4x4_SRGB,
+    ASTC_4x4_SFLOAT,
+    ASTC_5x4_UNORM,
+    ASTC_5x4_SRGB,
+    ASTC_5x4_SFLOAT,
+    ASTC_5x5_UNORM,
+    ASTC_5x5_SRGB,
+    ASTC_5x5_SFLOAT,
+    ASTC_6x5_UNORM,
+    ASTC_6x5_SRGB,
+    ASTC_6x5_SFLOAT,
+    ASTC_6x6_UNORM,
+    ASTC_6x6_SRGB,
+    ASTC_6x6_SFLOAT,
+    ASTC_8x5_UNORM,
+    ASTC_8x5_SRGB,
+    ASTC_8x5_SFLOAT,
+    ASTC_8x6_UNORM,
+    ASTC_8x6_SRGB,
+    ASTC_8x6_SFLOAT,
+    ASTC_8x8_UNORM,
+    ASTC_8x8_SRGB,
+    ASTC_8x8_SFLOAT,
+    ASTC_10x5_UNORM,
+    ASTC_10x5_SRGB,
+    ASTC_10x5_SFLOAT,
+    ASTC_10x6_UNORM,
+    ASTC_10x6_SRGB,
+    ASTC_10x6_SFLOAT,
+    ASTC_10x8_UNORM,
+    ASTC_10x8_SRGB,
+    ASTC_10x8_SFLOAT,
+    ASTC_10x10_UNORM,
+    ASTC_10x10_SRGB,
+    ASTC_10x10_SFLOAT,
+    ASTC_12x10_UNORM,
+    ASTC_12x10_SRGB,
+    ASTC_12x10_SFLOAT,
+    ASTC_12x12_UNORM,
+    ASTC_12x12_SRGB,
+    ASTC_12x12_SFLOAT,
 };
 
 enum class Channels : uint8_t
@@ -58,6 +100,15 @@ struct CompressedSurface
     size_t size;
     size_t rowPitch;
 };
+
+enum class AstcMode : uint8_t
+{
+    UNorm,
+    SRGB,
+    SFloat,
+};
+
+BlockFormat AstcFormat( uint32_t footprintIndex, AstcMode mode );
 
 bool IsValidBlockFormat( BlockFormat format );
 const BlockFormatDesc& Describe( BlockFormat format );

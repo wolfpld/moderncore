@@ -22,6 +22,10 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     uint32_t format;
     if( fread( &format, 1, 4, *m_file ) != 4 ) return;
 
+    fseek( *m_file, 4*4, SEEK_SET );
+    uint32_t colourSpace;
+    if( fread( &colourSpace, 1, 4, *m_file ) != 4 ) return;
+
     fseek( *m_file, 4*5, SEEK_SET );
     uint32_t channelType;
     if( fread( &channelType, 1, 4, *m_file ) != 4 ) return;
@@ -66,6 +70,29 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         break;
     case 26:    // EAC RG11
         m_format = ( channelType == 1 || channelType == 5 || channelType == 9 ) ? BlockFormat::ETC2_RG11_SNORM : BlockFormat::ETC2_RG11;
+        break;
+    case 27:    // ASTC 4x4
+    case 28:    // ASTC 5x4
+    case 29:    // ASTC 5x5
+    case 30:    // ASTC 6x5
+    case 31:    // ASTC 6x6
+    case 32:    // ASTC 8x5
+    case 33:    // ASTC 8x6
+    case 34:    // ASTC 8x8
+    case 35:    // ASTC 10x5
+    case 36:    // ASTC 10x6
+    case 37:    // ASTC 10x8
+    case 38:    // ASTC 10x10
+    case 39:    // ASTC 12x10
+    case 40:    // ASTC 12x12
+        if( channelType == 12 )
+        {
+            m_format = AstcFormat( format - 27, AstcMode::SFloat );
+        }
+        else
+        {
+            m_format = AstcFormat( format - 27, colourSpace == 1 ? AstcMode::SRGB : AstcMode::UNorm );
+        }
         break;
     default:
         return;

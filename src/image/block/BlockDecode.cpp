@@ -5,6 +5,11 @@
 
 static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uint32_t width )
 {
+    if( format >= BlockFormat::ASTC_4x4_UNORM && format <= BlockFormat::ASTC_12x12_SFLOAT )
+    {
+        DecodeAstcBlock( format, block, dst, width );
+        return;
+    }
     switch( format )
     {
     case BlockFormat::BC1:
@@ -58,7 +63,7 @@ bool DecodeBlockRow( BlockFormat format, const uint8_t* blockRow, uint32_t width
         }
         else
         {
-            uint32_t tile[16];
+            uint32_t tile[12 * 12];
             DecodeBlock( format, block, tile, desc.blockW );
             for( uint32_t r = 0; r < rows; ++r )
             {
@@ -96,6 +101,11 @@ bool DecodeSurface( const CompressedSurface& surface, uint8_t* rgba, uint32_t pi
 
 static void DecodeBlockHdr( BlockFormat format, const uint8_t* block, uint16_t* dst, uint32_t width )
 {
+    if( format >= BlockFormat::ASTC_4x4_UNORM && format <= BlockFormat::ASTC_12x12_SFLOAT )
+    {
+        DecodeAstcBlockHdr( format, block, dst, width );
+        return;
+    }
     switch( format )
     {
     case BlockFormat::BC6H_UFLOAT:
@@ -131,7 +141,7 @@ bool DecodeBlockRowHdr( BlockFormat format, const uint8_t* blockRow, uint32_t wi
         }
         else
         {
-            uint16_t tile[64];
+            uint16_t tile[12 * 12 * 4];
             DecodeBlockHdr( format, block, tile, desc.blockW );
             for( uint32_t r = 0; r < rows; ++r )
             {

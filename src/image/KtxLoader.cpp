@@ -24,6 +24,17 @@ static uint32_t Swap32( uint32_t v )
 
 static bool MapKtx1Format( uint32_t format, BlockFormat& out )
 {
+    if( format >= 0x93B0 && format <= 0x93BD )
+    {
+        out = AstcFormat( format - 0x93B0, AstcMode::UNorm );
+        return true;
+    }
+    if( format >= 0x93D0 && format <= 0x93DD )
+    {
+        out = AstcFormat( format - 0x93D0, AstcMode::SRGB );
+        return true;
+    }
+
     switch( format )
     {
     case 0x83F0:    // COMPRESSED_RGB_S3TC_DXT1_EXT
@@ -98,6 +109,18 @@ static bool MapKtx1Format( uint32_t format, BlockFormat& out )
 
 static bool MapKtx2Format( uint32_t format, BlockFormat& out )
 {
+    if( format >= 157 && format <= 184 )
+    {
+        const uint32_t offset = format - 157;
+        out = AstcFormat( offset / 2, ( offset & 1 ) ? AstcMode::SRGB : AstcMode::UNorm );
+        return true;
+    }
+    if( format >= 1000066000 && format <= 1000066013 )
+    {
+        out = AstcFormat( format - 1000066000, AstcMode::SFloat );
+        return true;
+    }
+
     switch( format )
     {
     case 131:   // VK_FORMAT_BC1_RGB_UNORM_BLOCK

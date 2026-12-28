@@ -1,6 +1,10 @@
+#include <climits>
 #include <math.h>
 #include <string.h>
 #include <vector>
+
+#include <zlib.h>
+#include <zstd.h>
 
 #include "KtxLoader.hpp"
 #include "BitmapAccumSink.hpp"
@@ -552,6 +556,55 @@ static void SwapRawRow( uint8_t* dst, const uint8_t* src, size_t rowBytes, uint3
     }
 }
 
+bool KtxLoader::ValidateDimensions( bool hdr ) const
+{
+    if( m_width == 0 || m_height == 0 ) return false;
+    const uint32_t pixelBytes = hdr ? 8 : 4;
+    if( m_width > UINT32_MAX / pixelBytes ) return false;
+    if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / pixelBytes ) return false;
+    if( m_rawDesc.bytesPerPixel != 0 && size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return false;
+    return true;
+}
+
+bool KtxLoader::InflateLevel( const uint8_t* compressed, size_t compressedSize, std::vector<uint8_t>& out ) const
+{
+    if( compressedSize == 0 || m_uncompressedSize == 0 ) return false;
+    if( m_supercompression != 2 && m_supercompression != 3 ) return false;
+
+    size_t expected;
+    if( m_rawDesc.bytesPerPixel != 0 )
+    {
+        if( m_width == 0 || m_height == 0 ) return false;
+        if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / 4 ) return false;
+        if( size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return false;
+        const size_t rowPitch = RawRowPitch( m_width, m_rawDesc.bytesPerPixel, m_ktx1 );
+        if( rowPitch > SIZE_MAX / m_height ) return false;
+        expected = rowPitch * m_height;
+    }
+    else
+    {
+        if( m_width == 0 || m_height == 0 ) return false;
+        const auto& desc = Describe( m_format );
+        const size_t blocksY = ( size_t( m_height ) - 1 ) / desc.blockH + 1;
+        const size_t rowPitch = BlockRowPitch( desc, m_width );
+        if( rowPitch > SIZE_MAX / blocksY ) return false;
+        expected = rowPitch * blocksY;
+    }
+    if( m_uncompressedSize != expected ) return false;
+
+    out.resize( m_uncompressedSize );
+    if( m_supercompression == 3 )
+    {
+        if( compressedSize > ULONG_MAX || m_uncompressedSize > ULONG_MAX ) return false;
+        uLongf destLen = uLongf( m_uncompressedSize );
+        const int ret = uncompress( out.data(), &destLen, compressed, uLong( compressedSize ) );
+        return ret == Z_OK && destLen == m_uncompressedSize;
+    }
+
+    const size_t ret = ZSTD_decompress( out.data(), out.size(), compressed, compressedSize );
+    return !ZSTD_isError( ret ) && ret == m_uncompressedSize;
+}
+
 KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_file( std::move( file ) )
@@ -563,6 +616,8 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_height( 0 )
     , m_offset( 0 )
     , m_size( 0 )
+    , m_supercompression( 0 )
+    , m_uncompressedSize( 0 )
     , m_ktx1( false )
     , m_rawSwapUnit( 1 )
     , m_flipHorizontal( false )
@@ -654,7 +709,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         memcpy( &kvdOffset, header + 56, 4 );
         memcpy( &kvdLength, header + 60, 4 );
 
-        if( supercompression != 0 ) return;
+        if( supercompression != 0 && supercompression != 2 && supercompression != 3 ) return;
         if( !MapKtx2Format( vkFormat, m_format ) &&
             !MapKtx2RawFormat( vkFormat, m_rawDesc ) ) return;
         if( width == 0 || height == 0 || depth != 0 || layers > 1 || faces != 1 ) return;
@@ -663,15 +718,18 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         fseek( *m_file, 80, SEEK_SET );
         if( fread( levelIndex, 1, sizeof( levelIndex ), *m_file ) != sizeof( levelIndex ) ) return;
 
-        uint64_t offset, byteLength;
+        uint64_t offset, byteLength, uncompressedLength;
         memcpy( &offset, levelIndex, 8 );
         memcpy( &byteLength, levelIndex + 8, 8 );
-        if( offset > SIZE_MAX || byteLength > SIZE_MAX ) return;
+        memcpy( &uncompressedLength, levelIndex + 16, 8 );
+        if( offset > SIZE_MAX || byteLength > SIZE_MAX || uncompressedLength > SIZE_MAX ) return;
 
         m_width = width;
         m_height = height;
         m_offset = size_t( offset );
         m_size = size_t( byteLength );
+        m_supercompression = supercompression;
+        m_uncompressedSize = size_t( uncompressedLength );
         ParseKtx2Dfd( *m_file, dfdOffset, dfdLength, m_premultipliedAlpha, m_hasSourceColorspace,
                       m_sourceColorspace, m_transferFunction );
         if( kvdLength > 0 )
@@ -721,21 +779,30 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
         return acc.TakeBitmap();
     }
 
+    if( !ValidateDimensions( false ) ) return nullptr;
+
     FileBuffer buf( m_file );
     if( buf.size() < m_offset || m_size > buf.size() - m_offset ) return nullptr;
+
+    const uint8_t* levelData = (const uint8_t*)buf.data() + m_offset;
+    size_t levelSize = m_size;
+    std::vector<uint8_t> inflated;
+    if( m_supercompression != 0 )
+    {
+        if( !InflateLevel( levelData, levelSize, inflated ) ) return nullptr;
+        levelData = inflated.data();
+        levelSize = inflated.size();
+    }
 
     if( m_rawDesc.bytesPerPixel != 0 )
     {
         if( m_rawDesc.hdr ) return nullptr;
-        if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 4 ) return nullptr;
-        if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / 4 ) return nullptr;
-        if( size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return nullptr;
         const size_t rowPitch = RawRowPitch( m_width, m_rawDesc.bytesPerPixel, m_ktx1 );
         if( rowPitch > SIZE_MAX / m_height ) return nullptr;
-        if( rowPitch * m_height > m_size ) return nullptr;
+        if( rowPitch * m_height > levelSize ) return nullptr;
 
         auto bmp = std::make_unique<Bitmap>( m_width, m_height );
-        const uint8_t* src = (const uint8_t*)buf.data() + m_offset;
+        const uint8_t* src = levelData;
         if( m_rawSwapUnit > 1 )
         {
             const size_t tightRow = size_t( m_width ) * m_rawDesc.bytesPerPixel;
@@ -754,15 +821,13 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
         return bmp;
     }
 
-    if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 4 ) return nullptr;
-
     const auto& desc = Describe( m_format );
     CompressedSurface surface {
         .width = m_width,
         .height = m_height,
         .format = m_format,
-        .blocks = (const uint8_t*)buf.data() + m_offset,
-        .size = m_size,
+        .blocks = levelData,
+        .size = levelSize,
         .rowPitch = BlockRowPitch( desc, m_width ),
     };
     if( !ValidateSurface( surface ) ) return nullptr;
@@ -777,24 +842,32 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
 {
     CheckPanic( m_valid, "Invalid KTX file" );
     if( !IsHdr() ) return nullptr;
+    if( !ValidateDimensions( true ) ) return nullptr;
 
     FileBuffer buf( m_file );
     if( buf.size() < m_offset || m_size > buf.size() - m_offset ) return nullptr;
+
+    const uint8_t* levelData = (const uint8_t*)buf.data() + m_offset;
+    size_t levelSize = m_size;
+    std::vector<uint8_t> inflated;
+    if( m_supercompression != 0 )
+    {
+        if( !InflateLevel( levelData, levelSize, inflated ) ) return nullptr;
+        levelData = inflated.data();
+        levelSize = inflated.size();
+    }
 
     const Colorspace sourceColorspace = m_hasSourceColorspace ? m_sourceColorspace : colorspace;
 
     if( m_rawDesc.bytesPerPixel != 0 )
     {
         if( !m_rawDesc.hdr ) return nullptr;
-        if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 8 ) return nullptr;
-        if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / 8 ) return nullptr;
-        if( size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return nullptr;
         const size_t rowPitch = RawRowPitch( m_width, m_rawDesc.bytesPerPixel, m_ktx1 );
         if( rowPitch > SIZE_MAX / m_height ) return nullptr;
-        if( rowPitch * m_height > m_size ) return nullptr;
+        if( rowPitch * m_height > levelSize ) return nullptr;
 
         auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, sourceColorspace );
-        const uint8_t* src = (const uint8_t*)buf.data() + m_offset;
+        const uint8_t* src = levelData;
         if( m_rawSwapUnit > 1 )
         {
             const size_t tightRow = size_t( m_width ) * m_rawDesc.bytesPerPixel;
@@ -814,20 +887,18 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
         return hdr;
     }
 
-    if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 8 ) return nullptr;
-
     const auto& desc = Describe( m_format );
     CompressedSurface surface {
         .width = m_width,
         .height = m_height,
         .format = m_format,
-        .blocks = (const uint8_t*)buf.data() + m_offset,
-        .size = m_size,
+        .blocks = levelData,
+        .size = levelSize,
         .rowPitch = BlockRowPitch( desc, m_width ),
     };
     if( !ValidateSurface( surface ) ) return nullptr;
 
-    auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, sourceColorspace );
+    auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
     if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), m_width * 8 ) ) return nullptr;
     ApplyKtxHdrPost( *hdr, m_flipHorizontal, m_flipVertical, m_premultipliedAlpha, m_transferFunction );
     if( sourceColorspace != colorspace ) hdr->SetColorspace( colorspace, m_td );

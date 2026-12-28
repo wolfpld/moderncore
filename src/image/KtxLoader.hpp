@@ -3,6 +3,7 @@
 #include <memory>
 #include <stddef.h>
 #include <stdint.h>
+#include <vector>
 
 #include "ImageLoader.hpp"
 #include "image/RawPixelFormat.hpp"
@@ -30,6 +31,9 @@ public:
     [[nodiscard]] std::unique_ptr<BitmapHdr> LoadHdr( Colorspace colorspace ) override;
 
 private:
+    bool ValidateDimensions( bool hdr ) const;
+    bool InflateLevel( const uint8_t* compressed, size_t compressedSize, std::vector<uint8_t>& out ) const;
+
     bool m_valid;
     std::shared_ptr<FileWrapper> m_file;
     ToneMap::Operator m_tonemap;
@@ -41,6 +45,8 @@ private:
     uint32_t m_height;
     size_t m_offset;
     size_t m_size;
+    uint32_t m_supercompression;
+    size_t m_uncompressedSize;
     bool m_ktx1;
     uint32_t m_rawSwapUnit;
     bool m_flipHorizontal;

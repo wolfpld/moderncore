@@ -107,6 +107,7 @@ pkg_check_modules(SIXEL REQUIRED libsixel)
 pkg_check_modules(TIFF REQUIRED libtiff-4)
 pkg_check_modules(WEBP REQUIRED libwebpdemux)
 pkg_check_modules(ZLIB REQUIRED zlib)
+pkg_check_modules(ZSTD REQUIRED libzstd)
 
 find_package(GIF 5 REQUIRED)
 
@@ -315,6 +316,7 @@ target_link_libraries(mcoreimage PRIVATE
     ${WEBP_LINK_LIBRARIES}
     ${GIF_LIBRARIES}
     ${ZLIB_LINK_LIBRARIES}
+    ${ZSTD_LINK_LIBRARIES}
 )
 target_include_directories(mcoreimage PRIVATE
     ${CAIRO_INCLUDE_DIRS}
@@ -330,6 +332,7 @@ target_include_directories(mcoreimage PRIVATE
     ${TIFF_INCLUDE_DIRS}
     ${WEBP_INCLUDE_DIRS}
     ${GIF_INCLUDE_DIRS}
+    ${ZSTD_INCLUDE_DIRS}
     ${stb_SOURCE_DIR}
 )
 

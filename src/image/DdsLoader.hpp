@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "ImageLoader.hpp"
+#include "image/block/BlockFormat.hpp"
 #include "util/NoCopy.hpp"
 
 class Bitmap;
@@ -24,6 +25,6 @@ private:
     bool m_valid;
     std::shared_ptr<FileWrapper> m_file;
 
-    uint32_t m_format;
+    BlockFormat m_format;
     uint32_t m_offset;
 };

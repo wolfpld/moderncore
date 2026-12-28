@@ -1,0 +1,78 @@
+#include <climits>
+
+#include "image/block/BlockDecode.hpp"
+#include "image/block/BlockCodec.hpp"
+
+static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uint32_t width )
+{
+    switch( format )
+    {
+    case BlockFormat::BC1:
+    case BlockFormat::BC3:
+    case BlockFormat::BC4:
+    case BlockFormat::BC5:
+    case BlockFormat::BC7:
+        DecodeBcBlock( format, block, dst, width );
+        break;
+    }
+}
+
+bool DecodeBlockRow( BlockFormat format, const uint8_t* blockRow, uint32_t width, uint32_t rows, uint8_t* rgba, uint32_t pitch )
+{
+    if( !IsValidBlockFormat( format ) ) return false;
+    const auto& desc = Describe( format );
+    if( width == 0 || rows == 0 || rows > desc.blockH ) return false;
+    if( pitch % 4 != 0 || size_t( pitch ) < size_t( width ) * 4 ) return false;
+    if( pitch > uint32_t( INT_MAX ) ) return false;
+
+    const uint32_t stride = pitch / 4;
+    const uint32_t blocksX = ( width + desc.blockW - 1 ) / desc.blockW;
+    uint32_t* dst = reinterpret_cast<uint32_t*>( rgba );
+
+    for( uint32_t bx = 0; bx < blocksX; ++bx )
+    {
+        const uint32_t x = bx * desc.blockW;
+        const uint32_t cols = width - x < desc.blockW ? width - x : desc.blockW;
+        const uint8_t* block = blockRow + size_t( bx ) * desc.bytesPerBlock;
+
+        if( cols == desc.blockW && rows == desc.blockH )
+        {
+            DecodeBlock( format, block, dst + x, stride );
+        }
+        else
+        {
+            uint32_t tile[16];
+            DecodeBlock( format, block, tile, desc.blockW );
+            for( uint32_t r = 0; r < rows; ++r )
+            {
+                for( uint32_t c = 0; c < cols; ++c )
+                {
+                    dst[size_t( r ) * stride + x + c] = tile[r * desc.blockW + c];
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool DecodeSurface( const CompressedSurface& surface, uint8_t* rgba, uint32_t pitch )
+{
+    if( !ValidateSurface( surface ) ) return false;
+    if( pitch % 4 != 0 || size_t( pitch ) < size_t( surface.width ) * 4 ) return false;
+
+    const auto& desc = Describe( surface.format );
+    const size_t blocksY = ( size_t( surface.height ) + desc.blockH - 1 ) / desc.blockH;
+
+    for( size_t by = 0; by < blocksY; ++by )
+    {
+        const size_t y = by * desc.blockH;
+        const size_t remaining = surface.height - y;
+        const uint32_t rows = remaining < desc.blockH ? uint32_t( remaining ) : desc.blockH;
+        if( !DecodeBlockRow( surface.format, surface.blocks + by * surface.rowPitch, surface.width, rows,
+                             rgba + y * pitch, pitch ) )
+        {
+            return false;
+        }
+    }
+    return true;
+}

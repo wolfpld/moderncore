@@ -17,6 +17,10 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file )
     uint32_t format;
     if( fread( &format, 1, 4, *m_file ) != 4 ) return;
 
+    fseek( *m_file, 4*5, SEEK_SET );
+    uint32_t channelType;
+    if( fread( &channelType, 1, 4, *m_file ) != 4 ) return;
+
     switch( format )
     {
     case 6:     // ETC1
@@ -32,10 +36,10 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file )
         m_format = BlockFormat::BC3;
         break;
     case 12:    // BC4
-        m_format = BlockFormat::BC4;
+        m_format = ( channelType == 1 || channelType == 5 || channelType == 9 ) ? BlockFormat::BC4_SNORM : BlockFormat::BC4;
         break;
     case 13:    // BC5
-        m_format = BlockFormat::BC5;
+        m_format = ( channelType == 1 || channelType == 5 || channelType == 9 ) ? BlockFormat::BC5_SNORM : BlockFormat::BC5;
         break;
     case 15:    // BC7
         m_format = BlockFormat::BC7;

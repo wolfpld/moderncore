@@ -12,7 +12,9 @@ static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst
     case BlockFormat::BC2:
     case BlockFormat::BC3:
     case BlockFormat::BC4:
+    case BlockFormat::BC4_SNORM:
     case BlockFormat::BC5:
+    case BlockFormat::BC5_SNORM:
     case BlockFormat::BC7:
         DecodeBcBlock( format, block, dst, width );
         break;

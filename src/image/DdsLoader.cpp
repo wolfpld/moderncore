@@ -32,13 +32,21 @@ DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file )
         m_offset = 128;
         break;
     case 0x31495441:    // BC4
-    case 0x55344342:    // BC4
+    case 0x55344342:    // BC4U
         m_format = BlockFormat::BC4;
         m_offset = 128;
         break;
+    case 0x53344342:    // BC4S
+        m_format = BlockFormat::BC4_SNORM;
+        m_offset = 128;
+        break;
     case 0x32495441:    // BC5
-    case 0x55354342:    // BC5
+    case 0x55354342:    // BC5U
         m_format = BlockFormat::BC5;
+        m_offset = 128;
+        break;
+    case 0x53354342:    // BC5S
+        m_format = BlockFormat::BC5_SNORM;
         m_offset = 128;
         break;
     case 0x30315844:    // DX10
@@ -61,8 +69,14 @@ DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file )
         case 80:    // BC4_UNORM
             m_format = BlockFormat::BC4;
             break;
+        case 81:    // BC4_SNORM
+            m_format = BlockFormat::BC4_SNORM;
+            break;
         case 83:    // BC5_UNORM
             m_format = BlockFormat::BC5;
+            break;
+        case 84:    // BC5_SNORM
+            m_format = BlockFormat::BC5_SNORM;
             break;
         case 98:    // BC7_UNORM
         case 99:    // BC7_UNORM_SRGB

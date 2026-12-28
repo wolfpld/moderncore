@@ -386,6 +386,92 @@ static void DecodeBc5Part( uint64_t r, uint64_t g, uint32_t* dst, uint32_t w )
     gidx >>= 3;
 }
 
+static uint32_t SnormDisplay( int v )
+{
+    if( v < -127 ) v = -127;
+    else if( v > 127 ) v = 127;
+    return uint32_t( ( ( v + 127 ) * 255 + 127 ) / 254 );
+}
+
+static void BuildSnormDictionary( uint64_t block, uint32_t dict[8] )
+{
+    uint8_t* in = (uint8_t*)&block;
+    const int a0 = int8_t( in[0] );
+    const int a1 = int8_t( in[1] );
+    const int e0 = ( a0 == -128 ) ? -127 : a0;
+    const int e1 = ( a1 == -128 ) ? -127 : a1;
+
+    int values[8];
+    values[0] = e0;
+    values[1] = e1;
+    if( a0 > a1 )
+    {
+        values[2] = ( ( 6*e0 + 1*e1 ) / 7 );
+        values[3] = ( ( 5*e0 + 2*e1 ) / 7 );
+        values[4] = ( ( 4*e0 + 3*e1 ) / 7 );
+        values[5] = ( ( 3*e0 + 4*e1 ) / 7 );
+        values[6] = ( ( 2*e0 + 5*e1 ) / 7 );
+        values[7] = ( ( 1*e0 + 6*e1 ) / 7 );
+    }
+    else
+    {
+        values[2] = ( ( 4*e0 + 1*e1 ) / 5 );
+        values[3] = ( ( 3*e0 + 2*e1 ) / 5 );
+        values[4] = ( ( 2*e0 + 3*e1 ) / 5 );
+        values[5] = ( ( 1*e0 + 4*e1 ) / 5 );
+        values[6] = -127;
+        values[7] = 127;
+    }
+
+    for( int i = 0; i < 8; ++i ) dict[i] = SnormDisplay( values[i] );
+}
+
+static void DecodeBc4SnormPart( uint64_t a, uint32_t* dst, uint32_t w )
+{
+    uint8_t* ain = (uint8_t*)&a;
+    uint64_t aidx = 0;
+    memcpy( &aidx, ain + 2, 6 );
+
+    uint32_t adict[8];
+    BuildSnormDictionary( a, adict );
+
+    for( int y = 0; y < 4; ++y )
+    {
+        for( int x = 0; x < 4; ++x )
+        {
+            dst[x] = adict[aidx & 0x7] | 0xFF000000;
+            aidx >>= 3;
+        }
+        dst += w;
+    }
+}
+
+static void DecodeBc5SnormPart( uint64_t r, uint64_t g, uint32_t* dst, uint32_t w )
+{
+    uint8_t* rin = (uint8_t*)&r;
+    uint8_t* gin = (uint8_t*)&g;
+    uint64_t ridx = 0;
+    uint64_t gidx = 0;
+    memcpy( &ridx, rin + 2, 6 );
+    memcpy( &gidx, gin + 2, 6 );
+
+    uint32_t rdict[8];
+    uint32_t gdict[8];
+    BuildSnormDictionary( r, rdict );
+    BuildSnormDictionary( g, gdict );
+
+    for( int y = 0; y < 4; ++y )
+    {
+        for( int x = 0; x < 4; ++x )
+        {
+            dst[x] = rdict[ridx & 0x7] | ( gdict[gidx & 0x7] << 8 ) | 0xFF000000;
+            ridx >>= 3;
+            gidx >>= 3;
+        }
+        dst += w;
+    }
+}
+
 void DecodeBcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uint32_t width )
 {
     switch( format )
@@ -422,12 +508,27 @@ void DecodeBcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uin
         DecodeBc4Part( r, dst, width );
         break;
     }
+    case BlockFormat::BC4_SNORM:
+    {
+        uint64_t r;
+        memcpy( &r, block, 8 );
+        DecodeBc4SnormPart( r, dst, width );
+        break;
+    }
     case BlockFormat::BC5:
     {
         uint64_t r, g;
         memcpy( &r, block, 8 );
         memcpy( &g, block + 8, 8 );
         DecodeBc5Part( r, g, dst, width );
+        break;
+    }
+    case BlockFormat::BC5_SNORM:
+    {
+        uint64_t r, g;
+        memcpy( &r, block, 8 );
+        memcpy( &g, block + 8, 8 );
+        DecodeBc5SnormPart( r, g, dst, width );
         break;
     }
     case BlockFormat::BC7:

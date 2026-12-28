@@ -141,25 +141,14 @@ static void DecodeBc3Part( uint64_t a, uint64_t d, uint32_t* dst, uint32_t w )
     dict[1] = ( b1 << 16 ) | ( g1 << 8 ) | r1;
 
     uint32_t r, g, b;
-    if( c0 > c1 )
-    {
-        r = (2*r0+r1)/3;
-        g = (2*g0+g1)/3;
-        b = (2*b0+b1)/3;
-        dict[2] = ( b << 16 ) | ( g << 8 ) | r;
-        r = (2*r1+r0)/3;
-        g = (2*g1+g0)/3;
-        b = (2*b1+b0)/3;
-        dict[3] = ( b << 16 ) | ( g << 8 ) | r;
-    }
-    else
-    {
-        r = (int(r0)+r1)/2;
-        g = (int(g0)+g1)/2;
-        b = (int(b0)+b1)/2;
-        dict[2] = ( b << 16 ) | ( g << 8 ) | r;
-        dict[3] = 0;
-    }
+    r = (2*r0+r1)/3;
+    g = (2*g0+g1)/3;
+    b = (2*b0+b1)/3;
+    dict[2] = ( b << 16 ) | ( g << 8 ) | r;
+    r = (2*r1+r0)/3;
+    g = (2*g1+g0)/3;
+    b = (2*b1+b0)/3;
+    dict[3] = ( b << 16 ) | ( g << 8 ) | r;
 
     dst[0] = dict[idx & 0x3] | adict[aidx & 0x7];
     idx >>= 2;

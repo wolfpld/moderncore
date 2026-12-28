@@ -4,6 +4,7 @@
 
 static constexpr BlockFormatDesc g_blockFormatDesc[] = {
     { 4, 4, 8,  Channels::RGBA },   // BC1
+    { 4, 4, 8,  Channels::RGB },    // BC1 RGB
     { 4, 4, 16, Channels::RGBA },   // BC3
     { 4, 4, 8,  Channels::R },      // BC4
     { 4, 4, 16, Channels::RG },     // BC5

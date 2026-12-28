@@ -6,6 +6,7 @@
 enum class BlockFormat : uint8_t
 {
     BC1,
+    BC1_RGB,
     BC3,
     BC4,
     BC5,

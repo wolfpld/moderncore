@@ -24,8 +24,10 @@ static bool MapKtx1Format( uint32_t format, BlockFormat& out )
     switch( format )
     {
     case 0x83F0:    // COMPRESSED_RGB_S3TC_DXT1_EXT
-    case 0x83F1:    // COMPRESSED_RGBA_S3TC_DXT1_EXT
     case 0x8C4C:    // COMPRESSED_SRGB_S3TC_DXT1_EXT
+        out = BlockFormat::BC1_RGB;
+        return true;
+    case 0x83F1:    // COMPRESSED_RGBA_S3TC_DXT1_EXT
     case 0x8C4D:    // COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT
         out = BlockFormat::BC1;
         return true;
@@ -71,6 +73,8 @@ static bool MapKtx2Format( uint32_t format, BlockFormat& out )
     {
     case 131:   // VK_FORMAT_BC1_RGB_UNORM_BLOCK
     case 132:   // VK_FORMAT_BC1_RGB_SRGB_BLOCK
+        out = BlockFormat::BC1_RGB;
+        return true;
     case 133:   // VK_FORMAT_BC1_RGBA_UNORM_BLOCK
     case 134:   // VK_FORMAT_BC1_RGBA_SRGB_BLOCK
         out = BlockFormat::BC1;

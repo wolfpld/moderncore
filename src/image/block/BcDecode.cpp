@@ -3,7 +3,7 @@
 #include "contrib/bcdec.h"
 #include "image/block/BlockCodec.hpp"
 
-static void DecodeBc1Part( uint64_t d, uint32_t* dst, uint32_t w )
+static void DecodeBc1Part( uint64_t d, uint32_t* dst, uint32_t w, bool opaque )
 {
     uint8_t* in = (uint8_t*)&d;
     uint16_t c0, c1;
@@ -43,7 +43,7 @@ static void DecodeBc1Part( uint64_t d, uint32_t* dst, uint32_t w )
         g = (int(g0)+g1)/2;
         b = (int(b0)+b1)/2;
         dict[2] = 0xFF000000 | ( b << 16 ) | ( g << 8 ) | r;
-        dict[3] = 0;
+        dict[3] = opaque ? 0xFF000000 : 0;
     }
 
     memcpy( dst+0, dict + (idx & 0x3), 4 );
@@ -394,7 +394,14 @@ void DecodeBcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uin
     {
         uint64_t d;
         memcpy( &d, block, 8 );
-        DecodeBc1Part( d, dst, width );
+        DecodeBc1Part( d, dst, width, false );
+        break;
+    }
+    case BlockFormat::BC1_RGB:
+    {
+        uint64_t d;
+        memcpy( &d, block, 8 );
+        DecodeBc1Part( d, dst, width, true );
         break;
     }
     case BlockFormat::BC3:

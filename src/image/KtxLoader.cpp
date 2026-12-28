@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 #include <vector>
 
@@ -422,6 +423,113 @@ static bool ReadFileRange( FILE* file, uint32_t offset, uint32_t length, std::ve
     return fread( out.data(), 1, length, file ) == length;
 }
 
+static void ParseKtx2Dfd( FILE* file, uint32_t dfdOffset, uint32_t dfdLength,
+                          bool& premultiplied, bool& hasSourceColorspace, Colorspace& sourceColorspace,
+                          uint8_t& transferFunction )
+{
+    if( dfdLength < 28 ) return;
+    uint8_t dfd[28];
+    fseek( file, dfdOffset, SEEK_SET );
+    if( fread( dfd, 1, sizeof( dfd ), file ) != sizeof( dfd ) ) return;
+
+    uint32_t totalSize, w0, w1;
+    memcpy( &totalSize, dfd, 4 );
+    memcpy( &w0, dfd + 4, 4 );
+    memcpy( &w1, dfd + 8, 4 );
+
+    if( totalSize != dfdLength ) return;
+    const uint32_t descriptorType = ( w0 >> 17 ) & 0x7FFF;
+    const uint32_t vendorId = w0 & 0x1FFFF;
+    const uint32_t descriptorBlockSize = w1 >> 16;
+    if( descriptorType != 0 || vendorId != 0 || descriptorBlockSize < 24 ) return;
+
+    const uint8_t colorPrimaries = dfd[13];
+    transferFunction = dfd[14];
+    const uint8_t flags = dfd[15];
+    if( flags & 0x1 ) premultiplied = true;
+
+    if( colorPrimaries == 1 )
+    {
+        hasSourceColorspace = true;
+        sourceColorspace = Colorspace::BT709;
+    }
+    else if( colorPrimaries == 4 )
+    {
+        hasSourceColorspace = true;
+        sourceColorspace = Colorspace::BT2020;
+    }
+}
+
+static float DecodeTransfer( float v, uint8_t transferFunction )
+{
+    if( v <= 0.f ) return v;
+    switch( transferFunction )
+    {
+    case 1:     // LINEAR
+        return v;
+    case 2:     // SRGB
+        return v <= 0.04045f ? v / 12.92f : powf( ( v + 0.055f ) / 1.055f, 2.4f );
+    case 3:     // ITU / BT.709 inverse OETF
+        return v <= 0.081f ? v / 4.5f : powf( ( v + 0.099f ) / 1.099f, 1.f / 0.45f );
+    case 4:     // NTSC gamma
+        return powf( v, 2.2f );
+    case 7:     // BT.1886
+        return powf( v, 2.4f );
+    default:
+        return v;
+    }
+}
+
+static uint8_t LinearToSrgbU8( float linear )
+{
+    if( linear <= 0.f ) return 0;
+    if( linear >= 1.f ) return 255;
+    const float srgb = linear <= 0.0031308f ? linear * 12.92f : 1.055f * powf( linear, 1.f / 2.4f ) - 0.055f;
+    return uint8_t( srgb * 255.f + 0.5f );
+}
+
+static void ApplyKtxSdrPost( Bitmap& bmp, bool flipHorizontal, bool flipVertical,
+                             bool premultiplied, uint8_t transferFunction )
+{
+    if( flipHorizontal ) bmp.FlipHorizontal();
+    if( flipVertical ) bmp.FlipVertical();
+    if( premultiplied ) UnpremultiplyAlpha( bmp.Data(), bmp.Width(), bmp.Height() );
+
+    if( transferFunction == 1 || transferFunction == 3 || transferFunction == 4 || transferFunction == 7 )
+    {
+        uint8_t lut[256];
+        for( int i = 0; i < 256; ++i ) lut[i] = LinearToSrgbU8( DecodeTransfer( float( i ) / 255.f, transferFunction ) );
+        uint8_t* p = bmp.Data();
+        const size_t pixels = size_t( bmp.Width() ) * bmp.Height();
+        for( size_t i = 0; i < pixels; ++i )
+        {
+            p[i * 4 + 0] = lut[p[i * 4 + 0]];
+            p[i * 4 + 1] = lut[p[i * 4 + 1]];
+            p[i * 4 + 2] = lut[p[i * 4 + 2]];
+        }
+    }
+}
+
+static void ApplyKtxHdrPost( BitmapHdr& hdr, bool flipHorizontal, bool flipVertical,
+                             bool premultiplied, uint8_t transferFunction )
+{
+    if( flipHorizontal ) hdr.FlipHorizontal();
+    if( flipVertical ) hdr.FlipVertical();
+    if( premultiplied ) UnpremultiplyAlphaHdr( hdr.Data(), hdr.Width(), hdr.Height() );
+
+    if( transferFunction == 2 || transferFunction == 3 || transferFunction == 4 || transferFunction == 7 )
+    {
+        half_float::half* p = hdr.Data();
+        const size_t pixels = size_t( hdr.Width() ) * hdr.Height();
+        for( size_t i = 0; i < pixels; ++i )
+        {
+            p[i * 4 + 0] = half_float::half( DecodeTransfer( float( p[i * 4 + 0] ), transferFunction ) );
+            p[i * 4 + 1] = half_float::half( DecodeTransfer( float( p[i * 4 + 1] ), transferFunction ) );
+            p[i * 4 + 2] = half_float::half( DecodeTransfer( float( p[i * 4 + 2] ), transferFunction ) );
+        }
+    }
+}
+
 static size_t RawRowPitch( uint32_t width, uint8_t bytesPerPixel, bool ktx1 )
 {
     size_t pitch = size_t( width ) * bytesPerPixel;
@@ -459,6 +567,10 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_rawSwapUnit( 1 )
     , m_flipHorizontal( false )
     , m_flipVertical( false )
+    , m_premultipliedAlpha( false )
+    , m_hasSourceColorspace( false )
+    , m_sourceColorspace( Colorspace::BT709 )
+    , m_transferFunction( 0 )
 {
     uint8_t identifier[12];
     fseek( *m_file, 0, SEEK_SET );
@@ -529,7 +641,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         if( fread( header, 1, sizeof( header ), *m_file ) != sizeof( header ) ) return;
 
         uint32_t vkFormat, width, height, depth, layers, faces, supercompression;
-        uint32_t kvdOffset, kvdLength;
+        uint32_t dfdOffset, dfdLength, kvdOffset, kvdLength;
         memcpy( &vkFormat, header + 12, 4 );
         memcpy( &width, header + 20, 4 );
         memcpy( &height, header + 24, 4 );
@@ -537,6 +649,8 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         memcpy( &layers, header + 32, 4 );
         memcpy( &faces, header + 36, 4 );
         memcpy( &supercompression, header + 44, 4 );
+        memcpy( &dfdOffset, header + 48, 4 );
+        memcpy( &dfdLength, header + 52, 4 );
         memcpy( &kvdOffset, header + 56, 4 );
         memcpy( &kvdLength, header + 60, 4 );
 
@@ -558,6 +672,8 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         m_height = height;
         m_offset = size_t( offset );
         m_size = size_t( byteLength );
+        ParseKtx2Dfd( *m_file, dfdOffset, dfdLength, m_premultipliedAlpha, m_hasSourceColorspace,
+                      m_sourceColorspace, m_transferFunction );
         if( kvdLength > 0 )
         {
             std::vector<uint8_t> kvd;
@@ -634,8 +750,7 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
         {
             DecodeRawSdrSurface( src, rowPitch, m_width, m_height, m_rawDesc, bmp->Data() );
         }
-        if( m_flipHorizontal ) bmp->FlipHorizontal();
-        if( m_flipVertical ) bmp->FlipVertical();
+        ApplyKtxSdrPost( *bmp, m_flipHorizontal, m_flipVertical, m_premultipliedAlpha, m_transferFunction );
         return bmp;
     }
 
@@ -654,8 +769,7 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
 
     auto bmp = std::make_unique<Bitmap>( m_width, m_height );
     if( !DecodeSurface( surface, bmp->Data(), m_width * 4 ) ) return nullptr;
-    if( m_flipHorizontal ) bmp->FlipHorizontal();
-    if( m_flipVertical ) bmp->FlipVertical();
+    ApplyKtxSdrPost( *bmp, m_flipHorizontal, m_flipVertical, m_premultipliedAlpha, m_transferFunction );
     return bmp;
 }
 
@@ -667,6 +781,8 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
     FileBuffer buf( m_file );
     if( buf.size() < m_offset || m_size > buf.size() - m_offset ) return nullptr;
 
+    const Colorspace sourceColorspace = m_hasSourceColorspace ? m_sourceColorspace : colorspace;
+
     if( m_rawDesc.bytesPerPixel != 0 )
     {
         if( !m_rawDesc.hdr ) return nullptr;
@@ -677,7 +793,7 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
         if( rowPitch > SIZE_MAX / m_height ) return nullptr;
         if( rowPitch * m_height > m_size ) return nullptr;
 
-        auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
+        auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, sourceColorspace );
         const uint8_t* src = (const uint8_t*)buf.data() + m_offset;
         if( m_rawSwapUnit > 1 )
         {
@@ -693,8 +809,8 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
         {
             DecodeRawHdrSurface( src, rowPitch, m_width, m_height, m_rawDesc, hdr->Data() );
         }
-        if( m_flipHorizontal ) hdr->FlipHorizontal();
-        if( m_flipVertical ) hdr->FlipVertical();
+        ApplyKtxHdrPost( *hdr, m_flipHorizontal, m_flipVertical, m_premultipliedAlpha, m_transferFunction );
+        if( sourceColorspace != colorspace ) hdr->SetColorspace( colorspace, m_td );
         return hdr;
     }
 
@@ -711,9 +827,9 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
     };
     if( !ValidateSurface( surface ) ) return nullptr;
 
-    auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
+    auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, sourceColorspace );
     if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), m_width * 8 ) ) return nullptr;
-    if( m_flipHorizontal ) hdr->FlipHorizontal();
-    if( m_flipVertical ) hdr->FlipVertical();
+    ApplyKtxHdrPost( *hdr, m_flipHorizontal, m_flipVertical, m_premultipliedAlpha, m_transferFunction );
+    if( sourceColorspace != colorspace ) hdr->SetColorspace( colorspace, m_td );
     return hdr;
 }

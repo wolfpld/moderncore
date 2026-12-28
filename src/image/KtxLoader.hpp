@@ -45,4 +45,8 @@ private:
     uint32_t m_rawSwapUnit;
     bool m_flipHorizontal;
     bool m_flipVertical;
+    bool m_premultipliedAlpha;
+    bool m_hasSourceColorspace;
+    Colorspace m_sourceColorspace;
+    uint8_t m_transferFunction;
 };

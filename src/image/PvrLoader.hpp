@@ -34,4 +34,7 @@ private:
     TaskDispatch* m_td;
 
     BlockFormat m_format;
+    bool m_v2;
+    bool m_premultipliedAlpha;
+    bool m_flipVertical;
 };

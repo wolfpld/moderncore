@@ -1,6 +1,9 @@
+#include <string.h>
+
 #include "PvrLoader.hpp"
 #include "BitmapAccumSink.hpp"
 #include "TonemappingSink.hpp"
+#include "image/RawPixelFormat.hpp"
 #include "image/block/BlockDecode.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
@@ -13,10 +16,59 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_file( std::move( file ) )
     , m_tonemap( tonemap )
     , m_td( td )
+    , m_format( BlockFormat::BC1 )
+    , m_v2( false )
+    , m_premultipliedAlpha( false )
+    , m_flipVertical( false )
 {
     fseek( *m_file, 0, SEEK_SET );
     uint32_t magic;
-    if( fread( &magic, 1, 4, *m_file ) != 4 || magic != 0x03525650 ) return;
+    if( fread( &magic, 1, 4, *m_file ) != 4 ) return;
+
+    if( magic == 52 )
+    {
+        uint8_t header[52];
+        fseek( *m_file, 0, SEEK_SET );
+        if( fread( header, 1, sizeof( header ), *m_file ) != sizeof( header ) ) return;
+        if( memcmp( header + 44, "PVR!", 4 ) != 0 ) return;
+
+        const uint32_t pf = header[16];
+        const uint32_t flags = uint32_t( header[17] ) | ( uint32_t( header[18] ) << 8 ) | ( uint32_t( header[19] ) << 16 );
+        if( flags & 0x200 ) return; // Twiddled texture data is unsupported.
+
+        switch( pf )
+        {
+        case 0x20:    // DXT1
+            m_format = BlockFormat::BC1;
+            break;
+        case 0x21:    // DXT2 / premultiplied BC2
+            m_format = BlockFormat::BC2;
+            m_premultipliedAlpha = true;
+            break;
+        case 0x22:    // DXT3 / BC2
+            m_format = BlockFormat::BC2;
+            break;
+        case 0x23:    // DXT4 / premultiplied BC3
+            m_format = BlockFormat::BC3;
+            m_premultipliedAlpha = true;
+            break;
+        case 0x24:    // DXT5 / BC3
+            m_format = BlockFormat::BC3;
+            break;
+        case 0x36:    // ETC
+            m_format = BlockFormat::ETC1_RGB8;
+            break;
+        default:
+            return;
+        }
+
+        if( flags & 0x10000 ) m_flipVertical = true;
+        m_v2 = true;
+        m_valid = true;
+        return;
+    }
+
+    if( magic != 0x03525650 ) return;
 
     fseek( *m_file, 4*2, SEEK_SET );
     uint32_t format;
@@ -119,7 +171,9 @@ bool PvrLoader::PreferHdr()
 bool PvrLoader::IsValidSignature( const uint8_t* buf, size_t size )
 {
     if( size < 4 ) return false;
-    return *(uint32_t*)buf == 0x03525650;
+    uint32_t magic;
+    memcpy( &magic, buf, 4 );
+    return magic == 0x03525650 || magic == 52;
 }
 
 std::unique_ptr<Bitmap> PvrLoader::Load()
@@ -138,11 +192,11 @@ std::unique_ptr<Bitmap> PvrLoader::Load()
     if( buf.size() < 52 ) return nullptr;
 
     const auto ptr = (const uint32_t*)buf.data();
-    const uint32_t width = *( ptr + 7 );
-    const uint32_t height = *( ptr + 6 );
+    const uint32_t width = m_v2 ? ptr[2] : ptr[7];
+    const uint32_t height = m_v2 ? ptr[1] : ptr[6];
     if( width == 0 || height == 0 || width > UINT32_MAX / 4 ) return nullptr;
 
-    const size_t offset = 52 + size_t( *( ptr + 12 ) );
+    const size_t offset = m_v2 ? 52 : 52 + size_t( *( ptr + 12 ) );
     if( offset > buf.size() ) return nullptr;
 
     const auto& desc = Describe( m_format );
@@ -158,6 +212,8 @@ std::unique_ptr<Bitmap> PvrLoader::Load()
 
     auto bmp = std::make_unique<Bitmap>( width, height );
     if( !DecodeSurface( surface, bmp->Data(), width * 4 ) ) return nullptr;
+    if( m_flipVertical ) bmp->FlipVertical();
+    if( m_premultipliedAlpha ) UnpremultiplyAlpha( bmp->Data(), width, height );
     return bmp;
 }
 
@@ -170,11 +226,11 @@ std::unique_ptr<BitmapHdr> PvrLoader::LoadHdr( Colorspace colorspace )
     if( buf.size() < 52 ) return nullptr;
 
     const auto ptr = (const uint32_t*)buf.data();
-    const uint32_t width = *( ptr + 7 );
-    const uint32_t height = *( ptr + 6 );
+    const uint32_t width = m_v2 ? ptr[2] : ptr[7];
+    const uint32_t height = m_v2 ? ptr[1] : ptr[6];
     if( width == 0 || height == 0 || width > UINT32_MAX / 8 ) return nullptr;
 
-    const size_t offset = 52 + size_t( *( ptr + 12 ) );
+    const size_t offset = m_v2 ? 52 : 52 + size_t( *( ptr + 12 ) );
     if( offset > buf.size() ) return nullptr;
 
     const auto& desc = Describe( m_format );
@@ -190,5 +246,6 @@ std::unique_ptr<BitmapHdr> PvrLoader::LoadHdr( Colorspace colorspace )
 
     auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace );
     if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), width * 8 ) ) return nullptr;
+    if( m_flipVertical ) hdr->FlipVertical();
     return hdr;
 }

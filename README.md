@@ -16,7 +16,9 @@ If you are interested in more details about this project in general, you may wan
 
 The following types of image files can be viewed with ModernCore:
 
-- BC (Block Compression, also known as DXTC, S3TC), in DDS container,
+- BC (Block Compression, also known as DXTC, S3TC), including BC1–BC7 and BC6H, in DDS, KTX, and PVR containers,
+- ETC (Ericsson Texture Compression), including ETC1 and ETC2, in KTX and PVR containers,
+- ASTC (Adaptive Scalable Texture Compression), in KTX and PVR containers,
 - OpenEXR,
 - HEIC (with animations),
 - AVIF (with animations),
@@ -24,7 +26,6 @@ The following types of image files can be viewed with ModernCore:
 - JPEG XL (with animations),
 - PCX,
 - PNG (with APNG animations),
-- ETC (Ericsson Texture Compression), in PVR container,
 - RAW, digital camera negatives, virtually all formats,
 - TGA,
 - BMP,
@@ -44,7 +45,7 @@ For viewing PDF files, you must have the Poppler library (glib backend) installe
 
 ## High dynamic range
 
-Loading of HDR images is supported for OpenEXR, HEIC, AVIF, JPEG, JPEG XL, and RGBE formats.
+Loading of HDR images is supported for OpenEXR, HEIC, AVIF, JPEG, JPEG XL, RGBE, BC6H, and HDR ASTC formats.
 
 HDR gain maps are supported in JPEG and Apple HEIC files.
 

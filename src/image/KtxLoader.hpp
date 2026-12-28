@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "ImageLoader.hpp"
+#include "image/RawPixelFormat.hpp"
 #include "image/block/BlockFormat.hpp"
 #include "util/NoCopy.hpp"
 
@@ -35,6 +36,7 @@ private:
     TaskDispatch* m_td;
 
     BlockFormat m_format;
+    RawFormatDesc m_rawDesc;
     uint32_t m_width;
     uint32_t m_height;
     size_t m_offset;

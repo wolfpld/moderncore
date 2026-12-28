@@ -190,11 +190,190 @@ static bool MapKtx2Format( uint32_t format, BlockFormat& out )
     }
 }
 
+static bool MapKtx1RawFormat( uint32_t format, RawFormatDesc& out )
+{
+    switch( format )
+    {
+    case 0x8229:    // GL_R8
+        out = RawDesc( 1, false, RawU( 0, 8 ), RawNone(), RawNone(), RawNone() );
+        return true;
+    case 0x8F94:    // GL_R8_SNORM
+        out = RawDesc( 1, false, RawS( 0, 8 ), RawNone(), RawNone(), RawNone() );
+        return true;
+    case 0x822B:    // GL_RG8
+        out = RawDesc( 2, false, RawU( 0, 8 ), RawU( 8, 8 ), RawNone(), RawNone() );
+        return true;
+    case 0x8F95:    // GL_RG8_SNORM
+        out = RawDesc( 2, false, RawS( 0, 8 ), RawS( 8, 8 ), RawNone(), RawNone() );
+        return true;
+    case 0x8051:    // GL_RGB8
+    case 0x8C41:    // GL_SRGB8
+        out = RawDesc( 3, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawNone() );
+        return true;
+    case 0x8F96:    // GL_RGB8_SNORM
+        out = RawDesc( 3, false, RawS( 0, 8 ), RawS( 8, 8 ), RawS( 16, 8 ), RawNone() );
+        return true;
+    case 0x8058:    // GL_RGBA8
+    case 0x8C43:    // GL_SRGB8_ALPHA8
+        out = RawDesc( 4, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawU( 24, 8 ) );
+        return true;
+    case 0x8F97:    // GL_RGBA8_SNORM
+        out = RawDesc( 4, false, RawS( 0, 8 ), RawS( 8, 8 ), RawS( 16, 8 ), RawS( 24, 8 ) );
+        return true;
+    case 0x93A1:    // GL_BGRA8_EXT
+        out = RawDesc( 4, false, RawU( 16, 8 ), RawU( 8, 8 ), RawU( 0, 8 ), RawU( 24, 8 ) );
+        return true;
+    case 0x822A:    // GL_R16
+        out = RawDesc( 2, false, RawU( 0, 16 ), RawNone(), RawNone(), RawNone() );
+        return true;
+    case 0x8F98:    // GL_R16_SNORM
+        out = RawDesc( 2, false, RawS( 0, 16 ), RawNone(), RawNone(), RawNone() );
+        return true;
+    case 0x822C:    // GL_RG16
+        out = RawDesc( 4, false, RawU( 0, 16 ), RawU( 16, 16 ), RawNone(), RawNone() );
+        return true;
+    case 0x8F99:    // GL_RG16_SNORM
+        out = RawDesc( 4, false, RawS( 0, 16 ), RawS( 16, 16 ), RawNone(), RawNone() );
+        return true;
+    case 0x8054:    // GL_RGB16
+        out = RawDesc( 6, false, RawU( 0, 16 ), RawU( 16, 16 ), RawU( 32, 16 ), RawNone() );
+        return true;
+    case 0x8F9A:    // GL_RGB16_SNORM
+        out = RawDesc( 6, false, RawS( 0, 16 ), RawS( 16, 16 ), RawS( 32, 16 ), RawNone() );
+        return true;
+    case 0x805B:    // GL_RGBA16
+        out = RawDesc( 8, false, RawU( 0, 16 ), RawU( 16, 16 ), RawU( 32, 16 ), RawU( 48, 16 ) );
+        return true;
+    case 0x8F9B:    // GL_RGBA16_SNORM
+        out = RawDesc( 8, false, RawS( 0, 16 ), RawS( 16, 16 ), RawS( 32, 16 ), RawS( 48, 16 ) );
+        return true;
+    case 0x822D:    // GL_R16F
+        out = RawDesc( 2, true, RawF16( 0 ), RawNone(), RawNone(), RawNone() );
+        return true;
+    case 0x822F:    // GL_RG16F
+        out = RawDesc( 4, true, RawF16( 0 ), RawF16( 2 ), RawNone(), RawNone() );
+        return true;
+    case 0x881B:    // GL_RGB16F
+        out = RawDesc( 6, true, RawF16( 0 ), RawF16( 2 ), RawF16( 4 ), RawNone() );
+        return true;
+    case 0x881A:    // GL_RGBA16F
+        out = RawDesc( 8, true, RawF16( 0 ), RawF16( 2 ), RawF16( 4 ), RawF16( 6 ) );
+        return true;
+    case 0x822E:    // GL_R32F
+        out = RawDesc( 4, true, RawF32( 0 ), RawNone(), RawNone(), RawNone() );
+        return true;
+    case 0x8230:    // GL_RG32F
+        out = RawDesc( 8, true, RawF32( 0 ), RawF32( 4 ), RawNone(), RawNone() );
+        return true;
+    case 0x8815:    // GL_RGB32F
+        out = RawDesc( 12, true, RawF32( 0 ), RawF32( 4 ), RawF32( 8 ), RawNone() );
+        return true;
+    case 0x8814:    // GL_RGBA32F
+        out = RawDesc( 16, true, RawF32( 0 ), RawF32( 4 ), RawF32( 8 ), RawF32( 12 ) );
+        return true;
+    case 0x8C3A:    // GL_R11F_G11F_B10F
+        out = RawDesc( 4, true, RawF11( 0 ), RawF11( 11 ), RawF10( 22 ), RawNone() );
+        return true;
+    case 0x8C3D:    // GL_RGB9_E5
+        out = RawDesc( 4, true, RawF9E5( 0 ), RawF9E5( 9 ), RawF9E5( 18 ), RawNone(), 27 );
+        return true;
+    case 0x8D62:    // GL_RGB565
+        out = RawDesc( 2, false, RawU( 11, 5 ), RawU( 5, 6 ), RawU( 0, 5 ), RawNone() );
+        return true;
+    case 0x8056:    // GL_RGBA4
+        out = RawDesc( 2, false, RawU( 12, 4 ), RawU( 8, 4 ), RawU( 4, 4 ), RawU( 0, 4 ) );
+        return true;
+    case 0x8057:    // GL_RGB5_A1
+        out = RawDesc( 2, false, RawU( 11, 5 ), RawU( 6, 5 ), RawU( 1, 5 ), RawU( 0, 1 ) );
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct VkRawFormatEntry
+{
+    uint32_t vkFormat;
+    RawFormatDesc desc;
+};
+
+static constexpr VkRawFormatEntry g_vkRawFormats[] = {
+    { 1,   RawDesc( 1, false, RawU( 4, 4 ), RawU( 0, 4 ), RawNone(), RawNone() ) },           // R4G4_UNORM_PACK8
+    { 2,   RawDesc( 2, false, RawU( 12, 4 ), RawU( 8, 4 ), RawU( 4, 4 ), RawU( 0, 4 ) ) },   // R4G4B4A4_UNORM_PACK16
+    { 3,   RawDesc( 2, false, RawU( 4, 4 ), RawU( 8, 4 ), RawU( 12, 4 ), RawU( 0, 4 ) ) },   // B4G4R4A4_UNORM_PACK16
+    { 4,   RawDesc( 2, false, RawU( 11, 5 ), RawU( 5, 6 ), RawU( 0, 5 ), RawNone() ) },      // R5G6B5_UNORM_PACK16
+    { 5,   RawDesc( 2, false, RawU( 0, 5 ), RawU( 5, 6 ), RawU( 11, 5 ), RawNone() ) },      // B5G6R5_UNORM_PACK16
+    { 6,   RawDesc( 2, false, RawU( 11, 5 ), RawU( 6, 5 ), RawU( 1, 5 ), RawU( 0, 1 ) ) },   // R5G5B5A1_UNORM_PACK16
+    { 7,   RawDesc( 2, false, RawU( 1, 5 ), RawU( 6, 5 ), RawU( 11, 5 ), RawU( 0, 1 ) ) },   // B5G5R5A1_UNORM_PACK16
+    { 8,   RawDesc( 2, false, RawU( 10, 5 ), RawU( 5, 5 ), RawU( 0, 5 ), RawU( 15, 1 ) ) },  // A1R5G5B5_UNORM_PACK16
+    { 9,   RawDesc( 1, false, RawU( 0, 8 ), RawNone(), RawNone(), RawNone() ) },             // R8_UNORM
+    { 10,  RawDesc( 1, false, RawS( 0, 8 ), RawNone(), RawNone(), RawNone() ) },             // R8_SNORM
+    { 15,  RawDesc( 1, false, RawU( 0, 8 ), RawNone(), RawNone(), RawNone() ) },             // R8_SRGB
+    { 16,  RawDesc( 2, false, RawU( 0, 8 ), RawU( 8, 8 ), RawNone(), RawNone() ) },          // R8G8_UNORM
+    { 17,  RawDesc( 2, false, RawS( 0, 8 ), RawS( 8, 8 ), RawNone(), RawNone() ) },          // R8G8_SNORM
+    { 22,  RawDesc( 2, false, RawU( 0, 8 ), RawU( 8, 8 ), RawNone(), RawNone() ) },          // R8G8_SRGB
+    { 23,  RawDesc( 3, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawNone() ) },      // R8G8B8_UNORM
+    { 24,  RawDesc( 3, false, RawS( 0, 8 ), RawS( 8, 8 ), RawS( 16, 8 ), RawNone() ) },      // R8G8B8_SNORM
+    { 29,  RawDesc( 3, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawNone() ) },      // R8G8B8_SRGB
+    { 30,  RawDesc( 3, false, RawU( 16, 8 ), RawU( 8, 8 ), RawU( 0, 8 ), RawNone() ) },      // B8G8R8_UNORM
+    { 31,  RawDesc( 3, false, RawS( 16, 8 ), RawS( 8, 8 ), RawS( 0, 8 ), RawNone() ) },      // B8G8R8_SNORM
+    { 36,  RawDesc( 3, false, RawU( 16, 8 ), RawU( 8, 8 ), RawU( 0, 8 ), RawNone() ) },      // B8G8R8_SRGB
+    { 37,  RawDesc( 4, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawU( 24, 8 ) ) },  // R8G8B8A8_UNORM
+    { 38,  RawDesc( 4, false, RawS( 0, 8 ), RawS( 8, 8 ), RawS( 16, 8 ), RawS( 24, 8 ) ) },  // R8G8B8A8_SNORM
+    { 43,  RawDesc( 4, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawU( 24, 8 ) ) },  // R8G8B8A8_SRGB
+    { 44,  RawDesc( 4, false, RawU( 16, 8 ), RawU( 8, 8 ), RawU( 0, 8 ), RawU( 24, 8 ) ) },  // B8G8R8A8_UNORM
+    { 45,  RawDesc( 4, false, RawS( 16, 8 ), RawS( 8, 8 ), RawS( 0, 8 ), RawS( 24, 8 ) ) },  // B8G8R8A8_SNORM
+    { 50,  RawDesc( 4, false, RawU( 16, 8 ), RawU( 8, 8 ), RawU( 0, 8 ), RawU( 24, 8 ) ) },  // B8G8R8A8_SRGB
+    { 51,  RawDesc( 4, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawU( 24, 8 ) ) },  // A8B8G8R8_UNORM_PACK32
+    { 52,  RawDesc( 4, false, RawS( 0, 8 ), RawS( 8, 8 ), RawS( 16, 8 ), RawS( 24, 8 ) ) },  // A8B8G8R8_SNORM_PACK32
+    { 57,  RawDesc( 4, false, RawU( 0, 8 ), RawU( 8, 8 ), RawU( 16, 8 ), RawU( 24, 8 ) ) },  // A8B8G8R8_SRGB_PACK32
+    { 58,  RawDesc( 4, false, RawU( 20, 10 ), RawU( 10, 10 ), RawU( 0, 10 ), RawU( 30, 2 ) ) }, // A2R10G10B10_UNORM_PACK32
+    { 59,  RawDesc( 4, false, RawS( 20, 10 ), RawS( 10, 10 ), RawS( 0, 10 ), RawS( 30, 2 ) ) }, // A2R10G10B10_SNORM_PACK32
+    { 64,  RawDesc( 4, false, RawU( 0, 10 ), RawU( 10, 10 ), RawU( 20, 10 ), RawU( 30, 2 ) ) }, // A2B10G10R10_UNORM_PACK32
+    { 65,  RawDesc( 4, false, RawS( 0, 10 ), RawS( 10, 10 ), RawS( 20, 10 ), RawS( 30, 2 ) ) }, // A2B10G10R10_SNORM_PACK32
+    { 70,  RawDesc( 2, false, RawU( 0, 16 ), RawNone(), RawNone(), RawNone() ) },             // R16_UNORM
+    { 71,  RawDesc( 2, false, RawS( 0, 16 ), RawNone(), RawNone(), RawNone() ) },             // R16_SNORM
+    { 76,  RawDesc( 2, true, RawF16( 0 ), RawNone(), RawNone(), RawNone() ) },                // R16_SFLOAT
+    { 77,  RawDesc( 4, false, RawU( 0, 16 ), RawU( 16, 16 ), RawNone(), RawNone() ) },        // R16G16_UNORM
+    { 78,  RawDesc( 4, false, RawS( 0, 16 ), RawS( 16, 16 ), RawNone(), RawNone() ) },        // R16G16_SNORM
+    { 83,  RawDesc( 4, true, RawF16( 0 ), RawF16( 2 ), RawNone(), RawNone() ) },              // R16G16_SFLOAT
+    { 84,  RawDesc( 6, false, RawU( 0, 16 ), RawU( 16, 16 ), RawU( 32, 16 ), RawNone() ) },    // R16G16B16_UNORM
+    { 85,  RawDesc( 6, false, RawS( 0, 16 ), RawS( 16, 16 ), RawS( 32, 16 ), RawNone() ) },    // R16G16B16_SNORM
+    { 90,  RawDesc( 6, true, RawF16( 0 ), RawF16( 2 ), RawF16( 4 ), RawNone() ) },              // R16G16B16_SFLOAT
+    { 91,  RawDesc( 8, false, RawU( 0, 16 ), RawU( 16, 16 ), RawU( 32, 16 ), RawU( 48, 16 ) ) }, // R16G16B16A16_UNORM
+    { 92,  RawDesc( 8, false, RawS( 0, 16 ), RawS( 16, 16 ), RawS( 32, 16 ), RawS( 48, 16 ) ) }, // R16G16B16A16_SNORM
+    { 97,  RawDesc( 8, true, RawF16( 0 ), RawF16( 2 ), RawF16( 4 ), RawF16( 6 ) ) },           // R16G16B16A16_SFLOAT
+    { 100, RawDesc( 4, true, RawF32( 0 ), RawNone(), RawNone(), RawNone() ) },                // R32_SFLOAT
+    { 103, RawDesc( 8, true, RawF32( 0 ), RawF32( 4 ), RawNone(), RawNone() ) },              // R32G32_SFLOAT
+    { 106, RawDesc( 12, true, RawF32( 0 ), RawF32( 4 ), RawF32( 8 ), RawNone() ) },            // R32G32B32_SFLOAT
+    { 109, RawDesc( 16, true, RawF32( 0 ), RawF32( 4 ), RawF32( 8 ), RawF32( 12 ) ) },        // R32G32B32A32_SFLOAT
+    { 122, RawDesc( 4, true, RawF11( 0 ), RawF11( 11 ), RawF10( 22 ), RawNone() ) },          // B10G11R11_UFLOAT_PACK32
+    { 123, RawDesc( 4, true, RawF9E5( 0 ), RawF9E5( 9 ), RawF9E5( 18 ), RawNone(), 27 ) },    // E5B9G9R9_UFLOAT_PACK32
+    { 1000340000, RawDesc( 2, false, RawU( 8, 4 ), RawU( 4, 4 ), RawU( 0, 4 ), RawU( 12, 4 ) ) }, // A4R4G4B4_UNORM_PACK16
+    { 1000340001, RawDesc( 2, false, RawU( 0, 4 ), RawU( 4, 4 ), RawU( 8, 4 ), RawU( 12, 4 ) ) }, // A4B4G4R4_UNORM_PACK16
+    { 1000470000, RawDesc( 2, false, RawU( 0, 5 ), RawU( 5, 5 ), RawU( 10, 5 ), RawU( 15, 1 ) ) }, // A1B5G5R5_UNORM_PACK16
+};
+
+static bool MapKtx2RawFormat( uint32_t format, RawFormatDesc& out )
+{
+    for( const auto& entry : g_vkRawFormats )
+    {
+        if( entry.vkFormat == format )
+        {
+            out = entry.desc;
+            return true;
+        }
+    }
+    return false;
+}
+
 KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_file( std::move( file ) )
     , m_tonemap( tonemap )
     , m_td( td )
+    , m_format( BlockFormat::BC1 )
+    , m_rawDesc{}
 {
     uint8_t identifier[12];
     fseek( *m_file, 0, SEEK_SET );
@@ -229,7 +408,8 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
             faces = Swap32( faces );
             kvSize = Swap32( kvSize );
         }
-        if( !MapKtx1Format( glInternalFormat, m_format ) ) return;
+        if( !MapKtx1Format( glInternalFormat, m_format ) &&
+            !MapKtx1RawFormat( glInternalFormat, m_rawDesc ) ) return;
         if( width == 0 || height == 0 || depth != 0 || layers > 1 || faces != 1 ) return;
 
         const size_t imageSizeOffset = 64 + size_t( kvSize );
@@ -260,7 +440,8 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         memcpy( &supercompression, header + 44, 4 );
 
         if( supercompression != 0 ) return;
-        if( !MapKtx2Format( vkFormat, m_format ) ) return;
+        if( !MapKtx2Format( vkFormat, m_format ) &&
+            !MapKtx2RawFormat( vkFormat, m_rawDesc ) ) return;
         if( width == 0 || height == 0 || depth != 0 || layers > 1 || faces != 1 ) return;
 
         uint8_t levelIndex[24];
@@ -293,7 +474,9 @@ bool KtxLoader::IsValid() const
 
 bool KtxLoader::IsHdr()
 {
-    return m_valid && Describe( m_format ).pixelFormat == PixelFormat::RGBA16F;
+    if( !m_valid ) return false;
+    if( m_rawDesc.bytesPerPixel != 0 ) return m_rawDesc.hdr;
+    return Describe( m_format ).pixelFormat == PixelFormat::RGBA16F;
 }
 
 bool KtxLoader::PreferHdr()
@@ -315,6 +498,22 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
 
     FileBuffer buf( m_file );
     if( buf.size() < m_offset || m_size > buf.size() - m_offset ) return nullptr;
+
+    if( m_rawDesc.bytesPerPixel != 0 )
+    {
+        if( m_rawDesc.hdr ) return nullptr;
+        if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 4 ) return nullptr;
+        if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / 4 ) return nullptr;
+        if( size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return nullptr;
+        const size_t rowPitch = size_t( m_width ) * m_rawDesc.bytesPerPixel;
+        if( rowPitch > SIZE_MAX / m_height ) return nullptr;
+        if( rowPitch * m_height > m_size ) return nullptr;
+
+        auto bmp = std::make_unique<Bitmap>( m_width, m_height );
+        DecodeRawSdrSurface( (const uint8_t*)buf.data() + m_offset, rowPitch, m_width, m_height, m_rawDesc, bmp->Data() );
+        return bmp;
+    }
+
     if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 4 ) return nullptr;
 
     const auto& desc = Describe( m_format );
@@ -340,6 +539,22 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
 
     FileBuffer buf( m_file );
     if( buf.size() < m_offset || m_size > buf.size() - m_offset ) return nullptr;
+
+    if( m_rawDesc.bytesPerPixel != 0 )
+    {
+        if( !m_rawDesc.hdr ) return nullptr;
+        if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 8 ) return nullptr;
+        if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / 8 ) return nullptr;
+        if( size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return nullptr;
+        const size_t rowPitch = size_t( m_width ) * m_rawDesc.bytesPerPixel;
+        if( rowPitch > SIZE_MAX / m_height ) return nullptr;
+        if( rowPitch * m_height > m_size ) return nullptr;
+
+        auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
+        DecodeRawHdrSurface( (const uint8_t*)buf.data() + m_offset, rowPitch, m_width, m_height, m_rawDesc, hdr->Data() );
+        return hdr;
+    }
+
     if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 8 ) return nullptr;
 
     const auto& desc = Describe( m_format );

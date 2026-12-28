@@ -58,6 +58,12 @@ static bool MapKtx1Format( uint32_t format, BlockFormat& out )
     case 0x8E8D:    // COMPRESSED_SRGB_ALPHA_BPTC_UNORM
         out = BlockFormat::BC7;
         return true;
+    case 0x8E8E:    // COMPRESSED_RGB_BPTC_SIGNED_FLOAT
+        out = BlockFormat::BC6H_SFLOAT;
+        return true;
+    case 0x8E8F:    // COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT
+        out = BlockFormat::BC6H_UFLOAT;
+        return true;
     case 0x8D64:    // ETC1_RGB8_OES
         out = BlockFormat::ETC1_RGB8;
         return true;
@@ -111,6 +117,12 @@ static bool MapKtx2Format( uint32_t format, BlockFormat& out )
         return true;
     case 142:   // VK_FORMAT_BC5_SNORM_BLOCK
         out = BlockFormat::BC5_SNORM;
+        return true;
+    case 143:   // VK_FORMAT_BC6H_UFLOAT_BLOCK
+        out = BlockFormat::BC6H_UFLOAT;
+        return true;
+    case 144:   // VK_FORMAT_BC6H_SFLOAT_BLOCK
+        out = BlockFormat::BC6H_SFLOAT;
         return true;
     case 145:   // VK_FORMAT_BC7_UNORM_BLOCK
     case 146:   // VK_FORMAT_BC7_SRGB_BLOCK

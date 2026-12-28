@@ -87,6 +87,12 @@ DdsLoader::DdsLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         case 99:    // BC7_UNORM_SRGB
             m_format = BlockFormat::BC7;
             break;
+        case 95:    // BC6H_UF16
+            m_format = BlockFormat::BC6H_UFLOAT;
+            break;
+        case 96:    // BC6H_SF16
+            m_format = BlockFormat::BC6H_SFLOAT;
+            break;
         default:
             return;
         }

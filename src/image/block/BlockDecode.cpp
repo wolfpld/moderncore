@@ -25,6 +25,8 @@ static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst
     case BlockFormat::ETC2_RG11:
         DecodeEtcBlock( format, block, dst, width );
         break;
+    default:
+        break;
     }
 }
 
@@ -89,8 +91,17 @@ bool DecodeSurface( const CompressedSurface& surface, uint8_t* rgba, uint32_t pi
     return true;
 }
 
-static void DecodeBlockHdr( BlockFormat, const uint8_t*, uint16_t*, uint32_t )
+static void DecodeBlockHdr( BlockFormat format, const uint8_t* block, uint16_t* dst, uint32_t width )
 {
+    switch( format )
+    {
+    case BlockFormat::BC6H_UFLOAT:
+    case BlockFormat::BC6H_SFLOAT:
+        DecodeBcBlockHdr( format, block, dst, width );
+        break;
+    default:
+        break;
+    }
 }
 
 bool DecodeBlockRowHdr( BlockFormat format, const uint8_t* blockRow, uint32_t width, uint32_t rows, uint16_t* rgba16, uint32_t pitch )

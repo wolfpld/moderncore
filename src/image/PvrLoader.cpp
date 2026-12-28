@@ -46,6 +46,9 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     case 13:    // BC5
         m_format = ( channelType == 1 || channelType == 5 || channelType == 9 ) ? BlockFormat::BC5_SNORM : BlockFormat::BC5;
         break;
+    case 14:    // BC6H
+        m_format = channelType == 12 ? BlockFormat::BC6H_SFLOAT : BlockFormat::BC6H_UFLOAT;
+        break;
     case 15:    // BC7
         m_format = BlockFormat::BC7;
         break;

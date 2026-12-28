@@ -538,3 +538,32 @@ void DecodeBcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uin
         break;
     }
 }
+
+void DecodeBcBlockHdr( BlockFormat format, const uint8_t* block, uint16_t* dst, uint32_t width )
+{
+    switch( format )
+    {
+    case BlockFormat::BC6H_UFLOAT:
+    case BlockFormat::BC6H_SFLOAT:
+    {
+        uint16_t rgb[16*3];
+        bcdec_bc6h_half( block, rgb, 4*3, format == BlockFormat::BC6H_SFLOAT ? 1 : 0 );
+
+        for( int y = 0; y < 4; ++y )
+        {
+            for( int x = 0; x < 4; ++x )
+            {
+                const uint16_t* src = rgb + ( y * 4 + x ) * 3;
+                uint16_t* out = dst + ( size_t( y ) * width + x ) * 4;
+                out[0] = src[0];
+                out[1] = src[1];
+                out[2] = src[2];
+                out[3] = 0x3C00;
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}

@@ -13,6 +13,8 @@ enum class BlockFormat : uint8_t
     BC4_SNORM,
     BC5,
     BC5_SNORM,
+    BC6H_UFLOAT,
+    BC6H_SFLOAT,
     BC7,
     ETC1_RGB8,
     ETC2_RGB8,

@@ -271,6 +271,7 @@ set(MCOREIMAGE_SRC
     src/image/block/BcDecode.cpp
     src/image/block/BlockDecode.cpp
     src/image/block/BlockFormat.cpp
+    src/image/block/EtcDecode.cpp
     src/image/DdsLoader.cpp
     src/image/DicomLoader.cpp
     src/image/ExrLoader.cpp

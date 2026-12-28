@@ -14,6 +14,13 @@ static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst
     case BlockFormat::BC7:
         DecodeBcBlock( format, block, dst, width );
         break;
+    case BlockFormat::ETC1_RGB8:
+    case BlockFormat::ETC2_RGB8:
+    case BlockFormat::ETC2_RGBA8:
+    case BlockFormat::ETC2_R11:
+    case BlockFormat::ETC2_RG11:
+        DecodeEtcBlock( format, block, dst, width );
+        break;
     }
 }
 

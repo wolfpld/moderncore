@@ -47,7 +47,7 @@ static void DecodeBc1Part( uint64_t d, uint32_t* dst, uint32_t w )
         g = (int(g0)+g1)/2;
         b = (int(b0)+b1)/2;
         dict[2] = 0xFF000000 | ( b << 16 ) | ( g << 8 ) | r;
-        dict[3] = 0xFF000000;
+        dict[3] = 0;
     }
 
     memcpy( dst+0, dict + (idx & 0x3), 4 );

@@ -22,6 +22,21 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file )
     case 6:     // ETC1
         m_format = BlockFormat::ETC1_RGB8;
         break;
+    case 7:     // DXT1 / BC1
+        m_format = BlockFormat::BC1;
+        break;
+    case 11:    // DXT5 / BC3
+        m_format = BlockFormat::BC3;
+        break;
+    case 12:    // BC4
+        m_format = BlockFormat::BC4;
+        break;
+    case 13:    // BC5
+        m_format = BlockFormat::BC5;
+        break;
+    case 15:    // BC7
+        m_format = BlockFormat::BC7;
+        break;
     case 22:    // ETC2 RGB
         m_format = BlockFormat::ETC2_RGB8;
         break;

@@ -1,4 +1,5 @@
 #include <string.h>
+#include <vector>
 
 #include "KtxLoader.hpp"
 #include "BitmapAccumSink.hpp"
@@ -374,6 +375,21 @@ static size_t RawRowPitch( uint32_t width, uint8_t bytesPerPixel, bool ktx1 )
     return pitch;
 }
 
+static void SwapRawRow( uint8_t* dst, const uint8_t* src, size_t rowBytes, uint32_t unit )
+{
+    memcpy( dst, src, rowBytes );
+    if( unit <= 1 ) return;
+    for( size_t i = 0; i + unit <= rowBytes; i += unit )
+    {
+        for( uint32_t j = 0; j < unit / 2; ++j )
+        {
+            const uint8_t tmp = dst[i + j];
+            dst[i + j] = dst[i + unit - 1 - j];
+            dst[i + unit - 1 - j] = tmp;
+        }
+    }
+}
+
 KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_file( std::move( file ) )
@@ -386,6 +402,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_offset( 0 )
     , m_size( 0 )
     , m_ktx1( false )
+    , m_rawSwapUnit( 1 )
 {
     uint8_t identifier[12];
     fseek( *m_file, 0, SEEK_SET );
@@ -397,8 +414,9 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         fseek( *m_file, 0, SEEK_SET );
         if( fread( header, 1, sizeof( header ), *m_file ) != sizeof( header ) ) return;
 
-        uint32_t endianness, glInternalFormat, width, height, depth, layers, faces, kvSize;
+        uint32_t endianness, glTypeSize, glInternalFormat, width, height, depth, layers, faces, kvSize;
         memcpy( &endianness, header + 12, 4 );
+        memcpy( &glTypeSize, header + 20, 4 );
         memcpy( &glInternalFormat, header + 28, 4 );
         memcpy( &width, header + 36, 4 );
         memcpy( &height, header + 40, 4 );
@@ -412,6 +430,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         else if( endianness != 0x04030201 ) return;
         if( swap )
         {
+            glTypeSize = Swap32( glTypeSize );
             glInternalFormat = Swap32( glInternalFormat );
             width = Swap32( width );
             height = Swap32( height );
@@ -420,6 +439,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
             faces = Swap32( faces );
             kvSize = Swap32( kvSize );
         }
+        if( glTypeSize > 4 ) return;
         if( !MapKtx1Format( glInternalFormat, m_format ) &&
             !MapKtx1RawFormat( glInternalFormat, m_rawDesc ) ) return;
         if( width == 0 || height == 0 || depth != 0 || layers > 1 || faces != 1 ) return;
@@ -435,6 +455,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         m_offset = imageSizeOffset + 4;
         m_size = imageSize;
         m_ktx1 = true;
+        if( swap && glTypeSize > 1 ) m_rawSwapUnit = glTypeSize;
         m_valid = true;
     }
     else if( memcmp( identifier, ktx2Identifier, sizeof( identifier ) ) == 0 )
@@ -523,7 +544,21 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
         if( rowPitch * m_height > m_size ) return nullptr;
 
         auto bmp = std::make_unique<Bitmap>( m_width, m_height );
-        DecodeRawSdrSurface( (const uint8_t*)buf.data() + m_offset, rowPitch, m_width, m_height, m_rawDesc, bmp->Data() );
+        const uint8_t* src = (const uint8_t*)buf.data() + m_offset;
+        if( m_rawSwapUnit > 1 )
+        {
+            const size_t tightRow = size_t( m_width ) * m_rawDesc.bytesPerPixel;
+            std::vector<uint8_t> row( tightRow );
+            for( uint32_t y = 0; y < m_height; ++y )
+            {
+                SwapRawRow( row.data(), src + size_t( y ) * rowPitch, tightRow, m_rawSwapUnit );
+                DecodeRawSdrSurface( row.data(), tightRow, m_width, 1, m_rawDesc, bmp->Data() + size_t( y ) * m_width * 4 );
+            }
+        }
+        else
+        {
+            DecodeRawSdrSurface( src, rowPitch, m_width, m_height, m_rawDesc, bmp->Data() );
+        }
         return bmp;
     }
 
@@ -564,7 +599,21 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
         if( rowPitch * m_height > m_size ) return nullptr;
 
         auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
-        DecodeRawHdrSurface( (const uint8_t*)buf.data() + m_offset, rowPitch, m_width, m_height, m_rawDesc, hdr->Data() );
+        const uint8_t* src = (const uint8_t*)buf.data() + m_offset;
+        if( m_rawSwapUnit > 1 )
+        {
+            const size_t tightRow = size_t( m_width ) * m_rawDesc.bytesPerPixel;
+            std::vector<uint8_t> row( tightRow );
+            for( uint32_t y = 0; y < m_height; ++y )
+            {
+                SwapRawRow( row.data(), src + size_t( y ) * rowPitch, tightRow, m_rawSwapUnit );
+                DecodeRawHdrSurface( row.data(), tightRow, m_width, 1, m_rawDesc, hdr->Data() + size_t( y ) * m_width * 4 );
+            }
+        }
+        else
+        {
+            DecodeRawHdrSurface( src, rowPitch, m_width, m_height, m_rawDesc, hdr->Data() );
+        }
         return hdr;
     }
 

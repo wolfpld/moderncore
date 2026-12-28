@@ -1,13 +1,9 @@
 #include <bit>
-#include <math.h>
 #include <string.h>
-
-#include "contrib/half.hpp"
 
 #include "DdsLoader.hpp"
 #include "BitmapAccumSink.hpp"
 #include "TonemappingSink.hpp"
-#include "image/RawPixelFormat.hpp"
 #include "image/block/BlockDecode.hpp"
 #include "util/Bitmap.hpp"
 #include "util/BitmapHdr.hpp"
@@ -38,63 +34,10 @@ static bool MaskBounds( uint32_t mask, uint32_t bitsPerPixel, uint32_t& shift, u
     return true;
 }
 
-static constexpr DdsRawChannelDesc RawCh( DdsRawChannelType type, uint16_t bitOffset, uint16_t bitWidth )
-{
-    return { type, bitOffset, bitWidth };
-}
-
-static constexpr DdsRawChannelDesc RawNone()
-{
-    return RawCh( DdsRawChannelType::Unorm, 0, 0 );
-}
-
-static constexpr DdsRawChannelDesc RawU( uint16_t bitOffset, uint16_t bitWidth )
-{
-    return RawCh( DdsRawChannelType::Unorm, bitOffset, bitWidth );
-}
-
-static constexpr DdsRawChannelDesc RawS( uint16_t bitOffset, uint16_t bitWidth )
-{
-    return RawCh( DdsRawChannelType::Snorm, bitOffset, bitWidth );
-}
-
-static constexpr DdsRawChannelDesc RawF16( uint16_t byteOffset )
-{
-    return RawCh( DdsRawChannelType::Float16, uint16_t( byteOffset * 8 ), 16 );
-}
-
-static constexpr DdsRawChannelDesc RawF32( uint16_t byteOffset )
-{
-    return RawCh( DdsRawChannelType::Float32, uint16_t( byteOffset * 8 ), 32 );
-}
-
-static constexpr DdsRawChannelDesc RawF11( uint16_t bitOffset )
-{
-    return RawCh( DdsRawChannelType::Float11, bitOffset, 11 );
-}
-
-static constexpr DdsRawChannelDesc RawF10( uint16_t bitOffset )
-{
-    return RawCh( DdsRawChannelType::Float10, bitOffset, 10 );
-}
-
-static constexpr DdsRawChannelDesc RawF9E5( uint16_t bitOffset )
-{
-    return RawCh( DdsRawChannelType::Float9E5, bitOffset, 9 );
-}
-
-static constexpr DdsRawFormatDesc RawDesc( uint8_t bytesPerPixel, bool hdr,
-                                           DdsRawChannelDesc r, DdsRawChannelDesc g,
-                                           DdsRawChannelDesc b, DdsRawChannelDesc a,
-                                           uint16_t sharedExpBitOffset = 0 )
-{
-    return { bytesPerPixel, hdr, { r, g, b, a }, sharedExpBitOffset };
-}
-
 struct DxgiRawFormatEntry
 {
     uint32_t dxgiFormat;
-    DdsRawFormatDesc desc;
+    RawFormatDesc desc;
 };
 
 static constexpr DxgiRawFormatEntry g_dxgiRawFormats[] = {
@@ -131,99 +74,6 @@ static constexpr DxgiRawFormatEntry g_dxgiRawFormats[] = {
     { 115, RawDesc( 2,  false, RawU( 8, 4 ), RawU( 4, 4 ), RawU( 0, 4 ), RawU( 12, 4 ) ) }, // B4G4R4A4_UNORM
     { 191, RawDesc( 2,  false, RawU( 12, 4 ), RawU( 8, 4 ), RawU( 4, 4 ), RawU( 0, 4 ) ) }, // A4B4G4R4_UNORM
 };
-
-static uint64_t ReadLEBytes( const uint8_t* src, uint32_t bytes )
-{
-    uint64_t v = 0;
-    for( uint32_t i = 0; i < bytes; ++i ) v |= uint64_t( src[i] ) << ( i * 8 );
-    return v;
-}
-
-static uint32_t ExtractBits( const uint8_t* src, uint16_t bitOffset, uint16_t bitWidth )
-{
-    const uint32_t bytes = ( uint32_t( bitOffset ) + bitWidth + 7 ) / 8;
-    const uint64_t mask = ( uint64_t( 1 ) << bitWidth ) - 1;
-    return uint32_t( ( ReadLEBytes( src, bytes ) >> bitOffset ) & mask );
-}
-
-static uint8_t DecodeSdrChannel( const uint8_t* src, const DdsRawChannelDesc& ch, uint8_t absent )
-{
-    if( ch.bitWidth == 0 ) return absent;
-    const uint32_t v = ExtractBits( src, ch.bitOffset, ch.bitWidth );
-    if( ch.type == DdsRawChannelType::Snorm )
-    {
-        int64_t s = int64_t( v );
-        if( v & ( 1u << ( ch.bitWidth - 1 ) ) ) s -= int64_t( uint64_t( 1 ) << ch.bitWidth );
-        const int64_t maxPos = ( int64_t( 1 ) << ( ch.bitWidth - 1 ) ) - 1;
-        if( s < -maxPos ) s = -maxPos;
-        else if( s > maxPos ) s = maxPos;
-        return uint8_t( ( ( s + maxPos ) * 255 + maxPos ) / ( 2 * maxPos ) );
-    }
-    const uint64_t max = ( uint64_t( 1 ) << ch.bitWidth ) - 1;
-    return uint8_t( ( uint64_t( v ) * 255 + max / 2 ) / max );
-}
-
-static uint16_t FloatToHalfBits( float f )
-{
-    half_float::half h( f );
-    uint16_t bits;
-    memcpy( &bits, &h, sizeof( bits ) );
-    return bits;
-}
-
-static float DecodePartialFloat( uint32_t v, uint32_t mantBits )
-{
-    const uint32_t exp = v >> mantBits;
-    const uint32_t mant = v & ( ( 1u << mantBits ) - 1 );
-    if( exp == 0 ) return ldexpf( float( mant ), 1 - 15 - int( mantBits ) );
-    return ldexpf( 1.f + float( mant ) / float( 1u << mantBits ), int( exp ) - 15 );
-}
-
-static uint16_t DecodeHdrChannel( const uint8_t* src, const DdsRawChannelDesc& ch,
-                                  const DdsRawFormatDesc& desc, uint16_t absent )
-{
-    if( ch.bitWidth == 0 ) return absent;
-    switch( ch.type )
-    {
-    case DdsRawChannelType::Float16:
-        return uint16_t( ReadLEBytes( src + ( ch.bitOffset / 8 ), 2 ) );
-    case DdsRawChannelType::Float32:
-    {
-        const uint32_t bits = uint32_t( ReadLEBytes( src + ( ch.bitOffset / 8 ), 4 ) );
-        float f;
-        memcpy( &f, &bits, 4 );
-        return FloatToHalfBits( f );
-    }
-    case DdsRawChannelType::Float11:
-        return FloatToHalfBits( DecodePartialFloat( ExtractBits( src, ch.bitOffset, 11 ), 6 ) );
-    case DdsRawChannelType::Float10:
-        return FloatToHalfBits( DecodePartialFloat( ExtractBits( src, ch.bitOffset, 10 ), 5 ) );
-    case DdsRawChannelType::Float9E5:
-    {
-        const uint32_t exp = ExtractBits( src, desc.sharedExpBitOffset, 5 );
-        const uint32_t mant = ExtractBits( src, ch.bitOffset, 9 );
-        return FloatToHalfBits( ldexpf( float( mant ), int( exp ) - 24 ) );
-    }
-    default:
-        return absent;
-    }
-}
-
-static void StoreHalfBits( half_float::half* dst, uint16_t bits )
-{
-    memcpy( dst, &bits, sizeof( bits ) );
-}
-
-static bool IsByteAlignedSdr( const DdsRawFormatDesc& desc )
-{
-    for( int i = 0; i < 4; ++i )
-    {
-        const auto& ch = desc.channels[i];
-        if( ch.bitWidth == 0 ) continue;
-        if( ch.type != DdsRawChannelType::Unorm || ch.bitWidth != 8 || ( ch.bitOffset & 7 ) != 0 ) return false;
-    }
-    return true;
-}
 
 static bool RawSurfaceInfo( const FileBuffer& buf, uint32_t offset, uint32_t bytesPerPixel,
                             uint32_t& width, uint32_t& height, size_t& rowPitch )
@@ -407,7 +257,7 @@ bool DdsLoader::SetMaskedFormat( uint32_t bitsPerPixel, uint32_t rMask, uint32_t
     const uint32_t masks[4] = { rMask, gMask, bMask, aMask };
     if( masks[0] == 0 && masks[1] == 0 && masks[2] == 0 && masks[3] == 0 ) return false;
 
-    DdsRawFormatDesc desc {};
+    RawFormatDesc desc {};
     desc.bytesPerPixel = uint8_t( bitsPerPixel / 8 );
     desc.hdr = false;
     desc.sharedExpBitOffset = 0;
@@ -487,54 +337,7 @@ std::unique_ptr<Bitmap> DdsLoader::Load()
         if( width > UINT32_MAX / 4 ) return nullptr;
 
         auto bmp = std::make_unique<Bitmap>( width, height );
-        uint8_t* dst = bmp->Data();
-        const uint8_t* src = (const uint8_t*)buf.data() + m_offset;
-        const uint32_t bpp = m_rawDesc.bytesPerPixel;
-        const auto& ch = m_rawDesc.channels;
-
-        if( IsByteAlignedSdr( m_rawDesc ) )
-        {
-            const bool rPresent = ch[0].bitWidth != 0;
-            const bool gPresent = ch[1].bitWidth != 0;
-            const bool bPresent = ch[2].bitWidth != 0;
-            const bool aPresent = ch[3].bitWidth != 0;
-            const uint32_t rOff = ch[0].bitOffset >> 3;
-            const uint32_t gOff = ch[1].bitOffset >> 3;
-            const uint32_t bOff = ch[2].bitOffset >> 3;
-            const uint32_t aOff = ch[3].bitOffset >> 3;
-
-            for( uint32_t y = 0; y < height; ++y )
-            {
-                const uint8_t* rowSrc = src + size_t( y ) * rowPitch;
-                uint8_t* rowDst = dst + size_t( y ) * width * 4;
-                for( uint32_t x = 0; x < width; ++x )
-                {
-                    const uint8_t* px = rowSrc + size_t( x ) * bpp;
-                    const size_t off = size_t( x ) * 4;
-                    rowDst[off + 0] = rPresent ? px[rOff] : 0;
-                    rowDst[off + 1] = gPresent ? px[gOff] : 0;
-                    rowDst[off + 2] = bPresent ? px[bOff] : 0;
-                    rowDst[off + 3] = aPresent ? px[aOff] : 255;
-                }
-            }
-        }
-        else
-        {
-            for( uint32_t y = 0; y < height; ++y )
-            {
-                const uint8_t* rowSrc = src + size_t( y ) * rowPitch;
-                uint8_t* rowDst = dst + size_t( y ) * width * 4;
-                for( uint32_t x = 0; x < width; ++x )
-                {
-                    const uint8_t* px = rowSrc + size_t( x ) * bpp;
-                    const size_t off = size_t( x ) * 4;
-                    rowDst[off + 0] = DecodeSdrChannel( px, ch[0], 0 );
-                    rowDst[off + 1] = DecodeSdrChannel( px, ch[1], 0 );
-                    rowDst[off + 2] = DecodeSdrChannel( px, ch[2], 0 );
-                    rowDst[off + 3] = DecodeSdrChannel( px, ch[3], 255 );
-                }
-            }
-        }
+        DecodeRawSdrSurface( (const uint8_t*)buf.data() + m_offset, rowPitch, width, height, m_rawDesc, bmp->Data() );
         if( m_premultipliedAlpha ) UnpremultiplyAlpha( bmp->Data(), width, height );
         return bmp;
     }
@@ -580,25 +383,7 @@ std::unique_ptr<BitmapHdr> DdsLoader::LoadHdr( Colorspace colorspace )
         if( size_t( width ) > SIZE_MAX / size_t( height ) / 8 ) return nullptr;
 
         auto hdr = std::make_unique<BitmapHdr>( width, height, colorspace );
-        half_float::half* dst = hdr->Data();
-        const uint8_t* src = (const uint8_t*)buf.data() + m_offset;
-        const uint32_t bpp = m_rawDesc.bytesPerPixel;
-        const auto& ch = m_rawDesc.channels;
-
-        for( uint32_t y = 0; y < height; ++y )
-        {
-            const uint8_t* rowSrc = src + size_t( y ) * rowPitch;
-            half_float::half* rowDst = dst + size_t( y ) * width * 4;
-            for( uint32_t x = 0; x < width; ++x )
-            {
-                const uint8_t* px = rowSrc + size_t( x ) * bpp;
-                half_float::half* out = rowDst + size_t( x ) * 4;
-                StoreHalfBits( out + 0, DecodeHdrChannel( px, ch[0], m_rawDesc, 0x0000 ) );
-                StoreHalfBits( out + 1, DecodeHdrChannel( px, ch[1], m_rawDesc, 0x0000 ) );
-                StoreHalfBits( out + 2, DecodeHdrChannel( px, ch[2], m_rawDesc, 0x0000 ) );
-                StoreHalfBits( out + 3, DecodeHdrChannel( px, ch[3], m_rawDesc, 0x3C00 ) );
-            }
-        }
+        DecodeRawHdrSurface( (const uint8_t*)buf.data() + m_offset, rowPitch, width, height, m_rawDesc, hdr->Data() );
         return hdr;
     }
 

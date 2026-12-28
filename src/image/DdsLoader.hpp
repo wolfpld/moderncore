@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "ImageLoader.hpp"
+#include "image/RawPixelFormat.hpp"
 #include "image/block/BlockFormat.hpp"
 #include "util/NoCopy.hpp"
 
@@ -11,32 +12,6 @@ class Bitmap;
 class BitmapHdr;
 class FileWrapper;
 class TaskDispatch;
-
-enum class DdsRawChannelType : uint8_t
-{
-    Unorm,
-    Snorm,
-    Float16,
-    Float32,
-    Float11,
-    Float10,
-    Float9E5,
-};
-
-struct DdsRawChannelDesc
-{
-    DdsRawChannelType type;
-    uint16_t bitOffset;
-    uint16_t bitWidth;
-};
-
-struct DdsRawFormatDesc
-{
-    uint8_t bytesPerPixel;
-    bool hdr;
-    DdsRawChannelDesc channels[4];
-    uint16_t sharedExpBitOffset;
-};
 
 class DdsLoader : public ImageLoader
 {
@@ -64,6 +39,6 @@ private:
 
     BlockFormat m_format;
     uint32_t m_offset;
-    DdsRawFormatDesc m_rawDesc;
+    RawFormatDesc m_rawDesc;
     bool m_premultipliedAlpha;
 };

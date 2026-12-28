@@ -368,6 +368,60 @@ static bool MapKtx2RawFormat( uint32_t format, RawFormatDesc& out )
     return false;
 }
 
+static void ParseOrientationValue( const uint8_t* value, size_t len, bool& flipHorizontal, bool& flipVertical )
+{
+    while( len > 0 && value[len - 1] == 0 ) --len;
+    if( len == 0 ) return;
+
+    if( ( value[0] == 'r' || value[0] == 'l' ) && len >= 2 && ( value[1] == 'd' || value[1] == 'u' ) )
+    {
+        if( value[0] == 'l' ) flipHorizontal = true;
+        if( value[1] == 'u' ) flipVertical = true;
+        return;
+    }
+
+    for( size_t i = 0; i + 2 < len; ++i )
+    {
+        if( value[i] == 'S' && value[i + 1] == '=' && value[i + 2] == 'l' ) flipHorizontal = true;
+        else if( value[i] == 'T' && value[i + 1] == '=' && value[i + 2] == 'u' ) flipVertical = true;
+    }
+}
+
+static void ParseKeyValueData( const uint8_t* data, size_t size, bool swap, bool& flipHorizontal, bool& flipVertical )
+{
+    size_t off = 0;
+    while( off + 4 <= size )
+    {
+        uint32_t len;
+        memcpy( &len, data + off, 4 );
+        if( swap ) len = Swap32( len );
+        off += 4;
+        if( len == 0 || len > size - off ) break;
+
+        const uint8_t* pair = data + off;
+        const uint8_t* nul = static_cast<const uint8_t*>( memchr( pair, 0, len ) );
+        if( nul && size_t( nul - pair ) == 14 && memcmp( pair, "KTXorientation", 14 ) == 0 )
+        {
+            ParseOrientationValue( nul + 1, len - size_t( nul - pair ) - 1, flipHorizontal, flipVertical );
+        }
+
+        const size_t padded = ( size_t( len ) + 3 ) & ~size_t( 3 );
+        if( padded > size - off ) break;
+        off += padded;
+    }
+}
+
+static bool ReadFileRange( FILE* file, uint32_t offset, uint32_t length, std::vector<uint8_t>& out )
+{
+    if( length == 0 ) return false;
+    fseek( file, 0, SEEK_END );
+    const long fileSize = ftell( file );
+    if( fileSize < 0 || offset > size_t( fileSize ) || length > size_t( fileSize ) - offset ) return false;
+    out.resize( length );
+    fseek( file, offset, SEEK_SET );
+    return fread( out.data(), 1, length, file ) == length;
+}
+
 static size_t RawRowPitch( uint32_t width, uint8_t bytesPerPixel, bool ktx1 )
 {
     size_t pitch = size_t( width ) * bytesPerPixel;
@@ -403,6 +457,8 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_size( 0 )
     , m_ktx1( false )
     , m_rawSwapUnit( 1 )
+    , m_flipHorizontal( false )
+    , m_flipVertical( false )
 {
     uint8_t identifier[12];
     fseek( *m_file, 0, SEEK_SET );
@@ -456,6 +512,14 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         m_size = imageSize;
         m_ktx1 = true;
         if( swap && glTypeSize > 1 ) m_rawSwapUnit = glTypeSize;
+        if( kvSize > 0 )
+        {
+            std::vector<uint8_t> kv;
+            if( ReadFileRange( *m_file, 64, kvSize, kv ) )
+            {
+                ParseKeyValueData( kv.data(), kv.size(), swap, m_flipHorizontal, m_flipVertical );
+            }
+        }
         m_valid = true;
     }
     else if( memcmp( identifier, ktx2Identifier, sizeof( identifier ) ) == 0 )
@@ -465,6 +529,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         if( fread( header, 1, sizeof( header ), *m_file ) != sizeof( header ) ) return;
 
         uint32_t vkFormat, width, height, depth, layers, faces, supercompression;
+        uint32_t kvdOffset, kvdLength;
         memcpy( &vkFormat, header + 12, 4 );
         memcpy( &width, header + 20, 4 );
         memcpy( &height, header + 24, 4 );
@@ -472,6 +537,8 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         memcpy( &layers, header + 32, 4 );
         memcpy( &faces, header + 36, 4 );
         memcpy( &supercompression, header + 44, 4 );
+        memcpy( &kvdOffset, header + 56, 4 );
+        memcpy( &kvdLength, header + 60, 4 );
 
         if( supercompression != 0 ) return;
         if( !MapKtx2Format( vkFormat, m_format ) &&
@@ -491,6 +558,14 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         m_height = height;
         m_offset = size_t( offset );
         m_size = size_t( byteLength );
+        if( kvdLength > 0 )
+        {
+            std::vector<uint8_t> kvd;
+            if( ReadFileRange( *m_file, kvdOffset, kvdLength, kvd ) )
+            {
+                ParseKeyValueData( kvd.data(), kvd.size(), false, m_flipHorizontal, m_flipVertical );
+            }
+        }
         m_valid = true;
     }
 }
@@ -559,6 +634,8 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
         {
             DecodeRawSdrSurface( src, rowPitch, m_width, m_height, m_rawDesc, bmp->Data() );
         }
+        if( m_flipHorizontal ) bmp->FlipHorizontal();
+        if( m_flipVertical ) bmp->FlipVertical();
         return bmp;
     }
 
@@ -577,6 +654,8 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
 
     auto bmp = std::make_unique<Bitmap>( m_width, m_height );
     if( !DecodeSurface( surface, bmp->Data(), m_width * 4 ) ) return nullptr;
+    if( m_flipHorizontal ) bmp->FlipHorizontal();
+    if( m_flipVertical ) bmp->FlipVertical();
     return bmp;
 }
 
@@ -614,6 +693,8 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
         {
             DecodeRawHdrSurface( src, rowPitch, m_width, m_height, m_rawDesc, hdr->Data() );
         }
+        if( m_flipHorizontal ) hdr->FlipHorizontal();
+        if( m_flipVertical ) hdr->FlipVertical();
         return hdr;
     }
 
@@ -632,5 +713,7 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
 
     auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
     if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), m_width * 8 ) ) return nullptr;
+    if( m_flipHorizontal ) hdr->FlipHorizontal();
+    if( m_flipVertical ) hdr->FlipVertical();
     return hdr;
 }

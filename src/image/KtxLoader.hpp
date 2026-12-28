@@ -43,4 +43,6 @@ private:
     size_t m_size;
     bool m_ktx1;
     uint32_t m_rawSwapUnit;
+    bool m_flipHorizontal;
+    bool m_flipVertical;
 };

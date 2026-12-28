@@ -41,4 +41,5 @@ private:
     uint32_t m_height;
     size_t m_offset;
     size_t m_size;
+    bool m_ktx1;
 };

@@ -367,6 +367,13 @@ static bool MapKtx2RawFormat( uint32_t format, RawFormatDesc& out )
     return false;
 }
 
+static size_t RawRowPitch( uint32_t width, uint8_t bytesPerPixel, bool ktx1 )
+{
+    size_t pitch = size_t( width ) * bytesPerPixel;
+    if( ktx1 ) pitch = ( pitch + 3 ) & ~size_t( 3 );
+    return pitch;
+}
+
 KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonemap, TaskDispatch* td )
     : m_valid( false )
     , m_file( std::move( file ) )
@@ -374,6 +381,11 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     , m_td( td )
     , m_format( BlockFormat::BC1 )
     , m_rawDesc{}
+    , m_width( 0 )
+    , m_height( 0 )
+    , m_offset( 0 )
+    , m_size( 0 )
+    , m_ktx1( false )
 {
     uint8_t identifier[12];
     fseek( *m_file, 0, SEEK_SET );
@@ -422,6 +434,7 @@ KtxLoader::KtxLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         m_height = height;
         m_offset = imageSizeOffset + 4;
         m_size = imageSize;
+        m_ktx1 = true;
         m_valid = true;
     }
     else if( memcmp( identifier, ktx2Identifier, sizeof( identifier ) ) == 0 )
@@ -505,7 +518,7 @@ std::unique_ptr<Bitmap> KtxLoader::Load()
         if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 4 ) return nullptr;
         if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / 4 ) return nullptr;
         if( size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return nullptr;
-        const size_t rowPitch = size_t( m_width ) * m_rawDesc.bytesPerPixel;
+        const size_t rowPitch = RawRowPitch( m_width, m_rawDesc.bytesPerPixel, m_ktx1 );
         if( rowPitch > SIZE_MAX / m_height ) return nullptr;
         if( rowPitch * m_height > m_size ) return nullptr;
 
@@ -546,7 +559,7 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
         if( m_width == 0 || m_height == 0 || m_width > UINT32_MAX / 8 ) return nullptr;
         if( size_t( m_width ) > SIZE_MAX / size_t( m_height ) / 8 ) return nullptr;
         if( size_t( m_width ) > SIZE_MAX / m_rawDesc.bytesPerPixel ) return nullptr;
-        const size_t rowPitch = size_t( m_width ) * m_rawDesc.bytesPerPixel;
+        const size_t rowPitch = RawRowPitch( m_width, m_rawDesc.bytesPerPixel, m_ktx1 );
         if( rowPitch > SIZE_MAX / m_height ) return nullptr;
         if( rowPitch * m_height > m_size ) return nullptr;
 

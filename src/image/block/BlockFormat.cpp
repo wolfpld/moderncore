@@ -19,6 +19,8 @@ static constexpr BlockFormatDesc g_blockFormatDesc[] = {
     { 4, 4, 16, Channels::RGBA, PixelFormat::RGBA8 },    // ETC2 RGBA
     { 4, 4, 8,  Channels::R,    PixelFormat::RGBA8 },    // ETC2 R11
     { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // ETC2 RG11
+    { 4, 4, 8,  Channels::R,    PixelFormat::RGBA8 },    // ETC2 R11 SNORM
+    { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // ETC2 RG11 SNORM
 };
 
 static constexpr size_t kBlockFormatCount = sizeof( g_blockFormatDesc ) / sizeof( g_blockFormatDesc[0] );

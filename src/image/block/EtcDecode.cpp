@@ -775,6 +775,68 @@ static void DecodeRGPart( uint64_t r, uint64_t g, uint32_t* dst, uint32_t w )
     }
 }
 
+static uint32_t Snorm11Display( int32_t v )
+{
+    if( v < -1023 ) v = -1023;
+    else if( v > 1023 ) v = 1023;
+    return uint32_t( ( ( v + 1023 ) * 255 + 1023 ) / 2046 );
+}
+
+static int32_t SignedBase( uint64_t block )
+{
+    int32_t base = int32_t( ( block >> 56 ) & 0xFF );
+    if( base >= 128 ) base -= 256;
+    if( base == -128 ) base = -127;
+    return base * 8;
+}
+
+static void DecodeRSNormPart( uint64_t r, uint32_t* dst, uint32_t w )
+{
+    r = _bswap64( r );
+
+    const int32_t base = SignedBase( r );
+    const int32_t mul = ( r >> 52 ) & 0xF;
+    const auto atbl = g_alpha[( r >> 48 ) & 0xF];
+
+    for( int i=0; i<4; i++ )
+    {
+        for( int j=0; j<4; j++ )
+        {
+            const auto amod = atbl[(r >> ( 45 - j*3 - i*12 )) & 0x7];
+            const uint32_t rc = Snorm11Display( base + amod * g_alpha11Mul[mul] );
+            dst[j*w+i] = rc | 0xFF000000;
+        }
+    }
+}
+
+static void DecodeRGSNormPart( uint64_t r, uint64_t g, uint32_t* dst, uint32_t w )
+{
+    r = _bswap64( r );
+    g = _bswap64( g );
+
+    const int32_t rbase = SignedBase( r );
+    const int32_t rmul = ( r >> 52 ) & 0xF;
+    const auto rtbl = g_alpha[( r >> 48 ) & 0xF];
+
+    const int32_t gbase = SignedBase( g );
+    const int32_t gmul = ( g >> 52 ) & 0xF;
+    const auto gtbl = g_alpha[( g >> 48 ) & 0xF];
+
+    for( int i=0; i<4; i++ )
+    {
+        for( int j=0; j<4; j++ )
+        {
+            const auto rmod = rtbl[(r >> ( 45 - j*3 - i*12 )) & 0x7];
+            const uint32_t rc = Snorm11Display( rbase + rmod * g_alpha11Mul[rmul] );
+
+            const auto gmod = gtbl[(g >> ( 45 - j*3 - i*12 )) & 0x7];
+            const uint32_t gc = Snorm11Display( gbase + gmod * g_alpha11Mul[gmul] );
+
+            dst[j*w+i] = rc | (gc << 8) | 0xFF000000;
+        }
+    }
+}
+
 void DecodeEtcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uint32_t width )
 {
     switch( format )
@@ -808,6 +870,21 @@ void DecodeEtcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, ui
         memcpy( &r, block, 8 );
         memcpy( &g, block + 8, 8 );
         DecodeRGPart( r, g, dst, width );
+        break;
+    }
+    case BlockFormat::ETC2_R11_SNORM:
+    {
+        uint64_t r;
+        memcpy( &r, block, 8 );
+        DecodeRSNormPart( r, dst, width );
+        break;
+    }
+    case BlockFormat::ETC2_RG11_SNORM:
+    {
+        uint64_t r, g;
+        memcpy( &r, block, 8 );
+        memcpy( &g, block + 8, 8 );
+        DecodeRGSNormPart( r, g, dst, width );
         break;
     }
     default:

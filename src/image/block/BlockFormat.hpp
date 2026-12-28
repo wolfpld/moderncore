@@ -21,6 +21,8 @@ enum class BlockFormat : uint8_t
     ETC2_RGBA8,
     ETC2_R11,
     ETC2_RG11,
+    ETC2_R11_SNORM,
+    ETC2_RG11_SNORM,
 };
 
 enum class Channels : uint8_t

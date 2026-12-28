@@ -78,8 +78,14 @@ static bool MapKtx1Format( uint32_t format, BlockFormat& out )
     case 0x9270:    // COMPRESSED_R11_EAC
         out = BlockFormat::ETC2_R11;
         return true;
+    case 0x9271:    // COMPRESSED_SIGNED_R11_EAC
+        out = BlockFormat::ETC2_R11_SNORM;
+        return true;
     case 0x9272:    // COMPRESSED_RG11_EAC
         out = BlockFormat::ETC2_RG11;
+        return true;
+    case 0x9273:    // COMPRESSED_SIGNED_RG11_EAC
+        out = BlockFormat::ETC2_RG11_SNORM;
         return true;
     default:
         return false;
@@ -139,8 +145,14 @@ static bool MapKtx2Format( uint32_t format, BlockFormat& out )
     case 153:   // VK_FORMAT_EAC_R11_UNORM_BLOCK
         out = BlockFormat::ETC2_R11;
         return true;
+    case 154:   // VK_FORMAT_EAC_R11_SNORM_BLOCK
+        out = BlockFormat::ETC2_R11_SNORM;
+        return true;
     case 155:   // VK_FORMAT_EAC_R11G11_UNORM_BLOCK
         out = BlockFormat::ETC2_RG11;
+        return true;
+    case 156:   // VK_FORMAT_EAC_R11G11_SNORM_BLOCK
+        out = BlockFormat::ETC2_RG11_SNORM;
         return true;
     default:
         return false;

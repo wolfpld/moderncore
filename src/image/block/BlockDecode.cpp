@@ -23,6 +23,8 @@ static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst
     case BlockFormat::ETC2_RGBA8:
     case BlockFormat::ETC2_R11:
     case BlockFormat::ETC2_RG11:
+    case BlockFormat::ETC2_R11_SNORM:
+    case BlockFormat::ETC2_RG11_SNORM:
         DecodeEtcBlock( format, block, dst, width );
         break;
     default:

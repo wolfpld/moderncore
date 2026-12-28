@@ -16,6 +16,7 @@ static constexpr BlockFormatDesc g_blockFormatDesc[] = {
     { 4, 4, 16, Channels::RGBA, PixelFormat::RGBA8 },    // BC7
     { 4, 4, 8,  Channels::RGB,  PixelFormat::RGBA8 },    // ETC1 RGB
     { 4, 4, 8,  Channels::RGB,  PixelFormat::RGBA8 },    // ETC2 RGB
+    { 4, 4, 8,  Channels::RGBA, PixelFormat::RGBA8 },    // ETC2 RGB A1
     { 4, 4, 16, Channels::RGBA, PixelFormat::RGBA8 },    // ETC2 RGBA
     { 4, 4, 8,  Channels::R,    PixelFormat::RGBA8 },    // ETC2 R11
     { 4, 4, 16, Channels::RG,   PixelFormat::RGBA8 },    // ETC2 RG11

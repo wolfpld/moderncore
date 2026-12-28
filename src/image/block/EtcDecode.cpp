@@ -837,6 +837,125 @@ static void DecodeRGSNormPart( uint64_t r, uint64_t g, uint32_t* dst, uint32_t w
     }
 }
 
+static void ApplyPunchThroughAlpha( const uint8_t* raw, uint32_t* dst, uint32_t w )
+{
+    for( int x = 0; x < 4; ++x )
+    {
+        for( int y = 0; y < 4; ++y )
+        {
+            const int bitIndex = x * 4 + y;
+            const int bitOffset = bitIndex & 7;
+            const int arr = 1 - ( bitIndex >> 3 );
+            const int msb = ( raw[4 + arr] >> bitOffset ) & 1;
+            const int lsb = ( raw[6 + arr] >> bitOffset ) & 1;
+            if( ( ( msb << 1 ) | lsb ) == 2 ) dst[y * w + x] = 0;
+        }
+    }
+}
+
+static void DecodeRGBAPunchThroughPart( uint64_t raw, uint32_t* dst, uint32_t w )
+{
+    const uint64_t d = ConvertByteOrder( raw );
+    if( d & 0x2 )
+    {
+        DecodeRGBPart( raw, dst, w );
+        return;
+    }
+
+    uint32_t r0 = ( d & 0xF8000000 ) >> 27;
+    uint32_t g0 = ( d & 0x00F80000 ) >> 19;
+    uint32_t b0 = ( d & 0x0000F800 ) >> 11;
+
+    int32_t dr = ( int32_t(d) << 5 ) >> 29;
+    int32_t dg = ( int32_t(d) << 13 ) >> 29;
+    int32_t db = ( int32_t(d) << 21 ) >> 29;
+
+    int32_t r1 = int32_t(r0) + dr;
+    int32_t g1 = int32_t(g0) + dg;
+    int32_t b1 = int32_t(b0) + db;
+
+    if( ( r1 < 0 ) || ( r1 > 31 ) )
+    {
+        DecodeT( d, dst, w );
+        ApplyPunchThroughAlpha( (const uint8_t*)&raw, dst, w );
+        return;
+    }
+    if( ( g1 < 0 ) || ( g1 > 31 ) )
+    {
+        DecodeH( d, dst, w );
+        ApplyPunchThroughAlpha( (const uint8_t*)&raw, dst, w );
+        return;
+    }
+    if( ( b1 < 0 ) || ( b1 > 31 ) )
+    {
+        DecodePlanar( d, dst, w );
+        return;
+    }
+
+    uint32_t br[2], bg[2], bb[2];
+    br[0] = ( r0 << 3 ) | ( r0 >> 2 );
+    br[1] = ( uint32_t( r1 ) << 3 ) | ( uint32_t( r1 ) >> 2 );
+    bg[0] = ( g0 << 3 ) | ( g0 >> 2 );
+    bg[1] = ( uint32_t( g1 ) << 3 ) | ( uint32_t( g1 ) >> 2 );
+    bb[0] = ( b0 << 3 ) | ( b0 >> 2 );
+    bb[1] = ( uint32_t( b1 ) << 3 ) | ( uint32_t( b1 ) >> 2 );
+
+    unsigned int tcw[2];
+    tcw[0] = ( d & 0xE0 ) >> 5;
+    tcw[1] = ( d & 0x1C ) >> 2;
+
+    uint32_t pb1 = ( d >> 32 ) & 0xFFFF;
+    uint32_t pb2 = ( d >> 48 );
+
+    pb1 = ( pb1 | ( pb1 << 8 ) ) & 0x00FF00FF;
+    pb1 = ( pb1 | ( pb1 << 4 ) ) & 0x0F0F0F0F;
+    pb1 = ( pb1 | ( pb1 << 2 ) ) & 0x33333333;
+    pb1 = ( pb1 | ( pb1 << 1 ) ) & 0x55555555;
+
+    pb2 = ( pb2 | ( pb2 << 8 ) ) & 0x00FF00FF;
+    pb2 = ( pb2 | ( pb2 << 4 ) ) & 0x0F0F0F0F;
+    pb2 = ( pb2 | ( pb2 << 2 ) ) & 0x33333333;
+    pb2 = ( pb2 | ( pb2 << 1 ) ) & 0x55555555;
+
+    uint32_t idx = pb1 | ( pb2 << 1 );
+
+    auto addModifier = [&]( int tbl, uint32_t index, uint32_t cr, uint32_t cg, uint32_t cb )
+    {
+        const uint32_t pidx = index & 0x3;
+        if( pidx == 2 ) return uint32_t( 0 );
+        const int32_t mod = pidx == 1 ? g_table[tbl][1] : ( pidx == 3 ? g_table[tbl][3] : 0 );
+        return clampu8( int32_t( cr ) + mod ) | ( clampu8( int32_t( cg ) + mod ) << 8 ) | ( clampu8( int32_t( cb ) + mod ) << 16 ) | 0xFF000000;
+    };
+
+    if( d & 0x1 )
+    {
+        for( int i=0; i<4; i++ )
+        {
+            for( int j=0; j<4; j++ )
+            {
+                dst[j*w+i] = addModifier( tcw[j/2], idx, br[j/2], bg[j/2], bb[j/2] );
+                idx >>= 2;
+            }
+        }
+    }
+    else
+    {
+        for( int i=0; i<4; i++ )
+        {
+            const auto tbl = tcw[i/2];
+            const auto cr = br[i/2];
+            const auto cg = bg[i/2];
+            const auto cb = bb[i/2];
+
+            for( int j=0; j<4; j++ )
+            {
+                dst[j*w+i] = addModifier( tbl, idx, cr, cg, cb );
+                idx >>= 2;
+            }
+        }
+    }
+}
+
 void DecodeEtcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, uint32_t width )
 {
     switch( format )
@@ -847,6 +966,13 @@ void DecodeEtcBlock( BlockFormat format, const uint8_t* block, uint32_t* dst, ui
         uint64_t d;
         memcpy( &d, block, 8 );
         DecodeRGBPart( d, dst, width );
+        break;
+    }
+    case BlockFormat::ETC2_RGB8_A1:
+    {
+        uint64_t d;
+        memcpy( &d, block, 8 );
+        DecodeRGBAPunchThroughPart( d, dst, width );
         break;
     }
     case BlockFormat::ETC2_RGBA8:

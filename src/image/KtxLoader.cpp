@@ -71,6 +71,10 @@ static bool MapKtx1Format( uint32_t format, BlockFormat& out )
     case 0x9275:    // COMPRESSED_SRGB8_ETC2
         out = BlockFormat::ETC2_RGB8;
         return true;
+    case 0x9276:    // COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2
+    case 0x9277:    // COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2
+        out = BlockFormat::ETC2_RGB8_A1;
+        return true;
     case 0x9278:    // COMPRESSED_RGBA8_ETC2_EAC
     case 0x9279:    // COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
         out = BlockFormat::ETC2_RGBA8;
@@ -137,6 +141,10 @@ static bool MapKtx2Format( uint32_t format, BlockFormat& out )
     case 147:   // VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK
     case 148:   // VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK
         out = BlockFormat::ETC2_RGB8;
+        return true;
+    case 149:   // VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK
+    case 150:   // VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK
+        out = BlockFormat::ETC2_RGB8_A1;
         return true;
     case 151:   // VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK
     case 152:   // VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK

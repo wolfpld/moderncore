@@ -20,6 +20,7 @@ static void DecodeBlock( BlockFormat format, const uint8_t* block, uint32_t* dst
         break;
     case BlockFormat::ETC1_RGB8:
     case BlockFormat::ETC2_RGB8:
+    case BlockFormat::ETC2_RGB8_A1:
     case BlockFormat::ETC2_RGBA8:
     case BlockFormat::ETC2_R11:
     case BlockFormat::ETC2_RG11:

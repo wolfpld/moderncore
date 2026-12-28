@@ -18,6 +18,7 @@ enum class BlockFormat : uint8_t
     BC7,
     ETC1_RGB8,
     ETC2_RGB8,
+    ETC2_RGB8_A1,
     ETC2_RGBA8,
     ETC2_R11,
     ETC2_RG11,

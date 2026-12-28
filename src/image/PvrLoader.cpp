@@ -58,6 +58,9 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
     case 23:    // ETC2 RGBA
         m_format = BlockFormat::ETC2_RGBA8;
         break;
+    case 24:    // ETC2 RGB A1
+        m_format = BlockFormat::ETC2_RGB8_A1;
+        break;
     case 25:    // EAC R11
         m_format = ( channelType == 1 || channelType == 5 || channelType == 9 ) ? BlockFormat::ETC2_R11_SNORM : BlockFormat::ETC2_R11;
         break;

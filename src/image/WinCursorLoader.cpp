@@ -18,23 +18,17 @@ namespace
 
 inline uint16_t ReadU16( const uint8_t* ptr )
 {
-    uint16_t v;
-    memcpy( &v, ptr, 2 );
-    return v;
+    return uint16_t( ptr[0] ) | ( uint16_t( ptr[1] ) << 8 );
 }
 
 inline uint32_t ReadU32( const uint8_t* ptr )
 {
-    uint32_t v;
-    memcpy( &v, ptr, 4 );
-    return v;
+    return uint32_t( ptr[0] ) | ( uint32_t( ptr[1] ) << 8 ) | ( uint32_t( ptr[2] ) << 16 ) | ( uint32_t( ptr[3] ) << 24 );
 }
 
 inline int32_t ReadI32( const uint8_t* ptr )
 {
-    int32_t v;
-    memcpy( &v, ptr, 4 );
-    return v;
+    return static_cast<int32_t>( ReadU32( ptr ) );
 }
 
 inline uint32_t ReadBE32( const uint8_t* ptr )
@@ -156,7 +150,7 @@ std::unique_ptr<Bitmap> DecodeEntry( const uint8_t* data, size_t size, const Ico
             rMask = ReadU32( payload + 40 );
             gMask = ReadU32( payload + 44 );
             bMask = ReadU32( payload + 48 );
-            if( compression == 6 && hdrSize >= 56 ) aMask = ReadU32( payload + 52 );
+            if( hdrSize >= 56 ) aMask = ReadU32( payload + 52 );
         }
     }
     else if( bitCount == 16 )
@@ -314,7 +308,7 @@ std::unique_ptr<Bitmap> DecodeCursor( const uint8_t* data, size_t size )
     const auto reserved = ReadU16( data );
     const auto type = ReadU16( data + 2 );
     const auto count = ReadU16( data + 4 );
-    if( reserved != 0 || type != 2 || count == 0 ) return nullptr;
+    if( reserved != 0 || ( type != 1 && type != 2 ) || count == 0 ) return nullptr;
     if( size_t( count ) * 16 > size - 6 ) return nullptr;
 
     std::vector<IconEntry> entries;
@@ -471,20 +465,16 @@ WinCursorLoader::WinCursorLoader( std::shared_ptr<FileWrapper> file )
     uint8_t header[12];
     const auto size = fread( header, 1, sizeof( header ), *m_file );
 
-    if( size >= 6 && header[0] == 0 && header[1] == 0 && header[2] == 2 && header[3] == 0 && ReadU16( header + 4 ) > 0 )
+    if( IsValidSignature( header, size ) )
     {
         m_valid = true;
-    }
-    else if( size >= 12 && memcmp( header, "RIFF", 4 ) == 0 && memcmp( header + 8, "ACON", 4 ) == 0 )
-    {
-        m_valid = true;
-        m_ani = true;
+        m_ani = size >= 12 && memcmp( header, "RIFF", 4 ) == 0;
     }
 }
 
 bool WinCursorLoader::IsValidSignature( const uint8_t* buf, size_t size )
 {
-    if( size >= 6 && buf[0] == 0 && buf[1] == 0 && buf[2] == 2 && buf[3] == 0 && ReadU16( buf + 4 ) > 0 ) return true;
+    if( size >= 6 && buf[0] == 0 && buf[1] == 0 && ( buf[2] == 1 || buf[2] == 2 ) && buf[3] == 0 && ReadU16( buf + 4 ) > 0 ) return true;
     if( size >= 12 && memcmp( buf, "RIFF", 4 ) == 0 && memcmp( buf + 8, "ACON", 4 ) == 0 ) return true;
     return false;
 }

@@ -20,6 +20,7 @@ public:
 
     NoCopy( SvgImage );
 
+    [[nodiscard]] static bool IsValidSignature( const uint8_t* buf, size_t size );
     [[nodiscard]] bool IsValid() const override;
 
     [[nodiscard]] int Width() const override { return m_width; }

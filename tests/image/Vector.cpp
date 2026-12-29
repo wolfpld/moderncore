@@ -1,5 +1,7 @@
 #include <catch2/catch_all.hpp>
 #include <string.h>
+#include <string_view>
+#include <vector>
 
 #include "src/image/ImageLoader.hpp"
 #include "src/image/vector/SvgImage.hpp"
@@ -94,6 +96,7 @@ TEST_CASE( "SVG rasterization", "[vector]" )
         "</svg>";
 
     TempFile file = TempFile::create( svg, strlen( svg ) );
+    REQUIRE( IsVectorImage( file.path() ) );
 
     FileWrapper wrapper( file.path(), "rb" );
     SvgImage image( wrapper );
@@ -101,7 +104,7 @@ TEST_CASE( "SVG rasterization", "[vector]" )
     REQUIRE( image.Width() == 8 );
     REQUIRE( image.Height() == 4 );
 
-    auto bmp = image.Rasterize( 8, 4 );
+    auto bmp = RasterizeVectorImage( image, 64, 32 );
     REQUIRE( bmp != nullptr );
     REQUIRE( bmp->Width() == 8 );
     REQUIRE( bmp->Height() == 4 );
@@ -112,4 +115,62 @@ TEST_CASE( "SVG rasterization", "[vector]" )
     REQUIRE( center[2] == 0 );
     REQUIRE( center[3] >= 120 );
     REQUIRE( center[3] <= 136 );
+}
+
+TEST_CASE( "Vector image detection", "[vector]" )
+{
+    SECTION( "SVG is detected" )
+    {
+        static constexpr const char* svg = "<!-- comment -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        TempFile file = TempFile::create( svg, strlen( svg ) );
+        REQUIRE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "SVG with doctype internal subset is detected" )
+    {
+        static constexpr const char* svg =
+            "<!DOCTYPE svg [<!ENTITY foo \"bar\">]>\n"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        TempFile file = TempFile::create( svg, strlen( svg ) );
+        REQUIRE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "SVG with doctype subset comments is detected" )
+    {
+        static constexpr const char* svg =
+            "<!DOCTYPE svg [<!-- don't --><!-- ] --><?pi don't ?>]>\n"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        TempFile file = TempFile::create( svg, strlen( svg ) );
+        REQUIRE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "UTF-16 SVG is detected" )
+    {
+        static constexpr std::string_view svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        std::vector<char> data;
+        data.reserve( 2 + svg.size() * 2 );
+        data.push_back( char( 0xFF ) );
+        data.push_back( char( 0xFE ) );
+        for( const char c : svg )
+        {
+            data.push_back( c );
+            data.push_back( 0 );
+        }
+        TempFile file = TempFile::create( data.data(), data.size() );
+        REQUIRE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "Truncated svg tag is rejected" )
+    {
+        static constexpr const char* svg = "<svg";
+        TempFile file = TempFile::create( svg, strlen( svg ) );
+        REQUIRE_FALSE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "Non-vector file is rejected" )
+    {
+        static constexpr const char* text = "not an image";
+        TempFile file = TempFile::create( text, strlen( text ) );
+        REQUIRE_FALSE( IsVectorImage( file.path() ) );
+    }
 }

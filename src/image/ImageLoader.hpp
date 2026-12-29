@@ -43,4 +43,5 @@ std::unique_ptr<ImageLoader> GetImageLoader( const std::shared_ptr<DataBuffer>& 
 
 std::unique_ptr<Bitmap> LoadImage( const char* path );
 std::unique_ptr<VectorImage> LoadVectorImage( const char* path );
+[[nodiscard]] bool IsVectorImage( const char* path );
 std::unique_ptr<Bitmap> RasterizeVectorImage( const VectorImage& image, int targetWidth, int targetHeight );

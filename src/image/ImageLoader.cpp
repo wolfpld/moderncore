@@ -198,6 +198,16 @@ std::unique_ptr<VectorImage> LoadVectorImage( const char* path )
     return nullptr;
 }
 
+bool IsVectorImage( const char* path )
+{
+    FileWrapper file( path, "rb" );
+    if( !file ) return false;
+
+    uint8_t buf[4096];
+    const size_t sz = fread( buf, 1, sizeof( buf ), file );
+    return SvgImage::IsValidSignature( buf, sz );
+}
+
 std::unique_ptr<Bitmap> RasterizeVectorImage( const VectorImage& image, int targetWidth, int targetHeight )
 {
     int width = image.Width();

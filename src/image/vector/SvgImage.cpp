@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cairo.h>
 #include <climits>
 #include <glib.h>
@@ -80,4 +81,218 @@ std::unique_ptr<Bitmap> SvgImage::Rasterize( int width, int height ) const
     delete[] data;
 
     return img;
+}
+
+static size_t DecodeXmlPrefix( const uint8_t* src, size_t sz, char* dst, size_t dstSize )
+{
+    enum class Encoding
+    {
+        Utf8,
+        Utf16LE,
+        Utf16BE,
+        Utf32LE,
+        Utf32BE,
+    };
+
+    Encoding encoding = Encoding::Utf8;
+    size_t offset = 0;
+
+    if( sz >= 4 && src[0] == 0xFF && src[1] == 0xFE && src[2] == 0x00 && src[3] == 0x00 )
+    {
+        encoding = Encoding::Utf32LE;
+        offset = 4;
+    }
+    else if( sz >= 4 && src[0] == 0x00 && src[1] == 0x00 && src[2] == 0xFE && src[3] == 0xFF )
+    {
+        encoding = Encoding::Utf32BE;
+        offset = 4;
+    }
+    else if( sz >= 2 && src[0] == 0xFF && src[1] == 0xFE )
+    {
+        encoding = Encoding::Utf16LE;
+        offset = 2;
+    }
+    else if( sz >= 2 && src[0] == 0xFE && src[1] == 0xFF )
+    {
+        encoding = Encoding::Utf16BE;
+        offset = 2;
+    }
+    else if( sz >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF )
+    {
+        offset = 3;
+    }
+    else if( sz >= 4 && src[0] == 0x3C && src[1] == 0x00 && src[2] == 0x00 && src[3] == 0x00 )
+    {
+        encoding = Encoding::Utf32LE;
+    }
+    else if( sz >= 4 && src[0] == 0x00 && src[1] == 0x00 && src[2] == 0x00 && src[3] == 0x3C )
+    {
+        encoding = Encoding::Utf32BE;
+    }
+    else if( sz >= 4 && src[0] == 0x3C && src[1] == 0x00 && src[2] == 0x3F && src[3] == 0x00 )
+    {
+        encoding = Encoding::Utf16LE;
+    }
+    else if( sz >= 4 && src[0] == 0x00 && src[1] == 0x3C && src[2] == 0x00 && src[3] == 0x3F )
+    {
+        encoding = Encoding::Utf16BE;
+    }
+
+    if( encoding == Encoding::Utf8 )
+    {
+        const size_t n = std::min( sz - offset, dstSize );
+        memcpy( dst, src + offset, n );
+        return n;
+    }
+
+    size_t out = 0;
+    if( encoding == Encoding::Utf16LE || encoding == Encoding::Utf16BE )
+    {
+        for( size_t i = offset; i + 2 <= sz && out < dstSize; i += 2 )
+        {
+            const uint32_t cp = encoding == Encoding::Utf16LE
+                ? src[i] | ( uint32_t( src[i + 1] ) << 8 )
+                : ( uint32_t( src[i] ) << 8 ) | src[i + 1];
+            dst[out++] = cp < 0x80 ? char( cp ) : '?';
+        }
+        return out;
+    }
+
+    for( size_t i = offset; i + 4 <= sz && out < dstSize; i += 4 )
+    {
+        const uint32_t cp = encoding == Encoding::Utf32LE
+            ? src[i] | ( uint32_t( src[i + 1] ) << 8 ) | ( uint32_t( src[i + 2] ) << 16 ) | ( uint32_t( src[i + 3] ) << 24 )
+            : ( uint32_t( src[i] ) << 24 ) | ( uint32_t( src[i + 1] ) << 16 ) | ( uint32_t( src[i + 2] ) << 8 ) | src[i + 3];
+        dst[out++] = cp < 0x80 ? char( cp ) : '?';
+    }
+    return out;
+}
+
+static bool LooksLikeSvg( const char* buf, size_t sz )
+{
+    size_t pos = 0;
+
+    while( pos < sz )
+    {
+        while( pos < sz && ( buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n' ) ) pos++;
+        if( pos >= sz || buf[pos] != '<' ) return false;
+
+        if( pos + 4 <= sz && memcmp( buf + pos, "<!--", 4 ) == 0 )
+        {
+            pos += 4;
+            bool found = false;
+            while( pos + 3 <= sz )
+            {
+                if( memcmp( buf + pos, "-->", 3 ) == 0 )
+                {
+                    pos += 3;
+                    found = true;
+                    break;
+                }
+                pos++;
+            }
+            if( !found ) return false;
+        }
+        else if( pos + 2 <= sz && memcmp( buf + pos, "<?", 2 ) == 0 )
+        {
+            pos += 2;
+            bool found = false;
+            while( pos + 2 <= sz )
+            {
+                if( memcmp( buf + pos, "?>", 2 ) == 0 )
+                {
+                    pos += 2;
+                    found = true;
+                    break;
+                }
+                pos++;
+            }
+            if( !found ) return false;
+        }
+        else if( pos + 9 <= sz && memcmp( buf + pos, "<!DOCTYPE", 9 ) == 0 )
+        {
+            pos += 9;
+            int subsetDepth = 0;
+            char quote = 0;
+            bool found = false;
+            while( pos < sz )
+            {
+                if( quote )
+                {
+                    const char c = buf[pos++];
+                    if( c == quote ) quote = 0;
+                    continue;
+                }
+                if( pos + 4 <= sz && memcmp( buf + pos, "<!--", 4 ) == 0 )
+                {
+                    pos += 4;
+                    bool closed = false;
+                    while( pos + 3 <= sz )
+                    {
+                        if( memcmp( buf + pos, "-->", 3 ) == 0 )
+                        {
+                            pos += 3;
+                            closed = true;
+                            break;
+                        }
+                        pos++;
+                    }
+                    if( !closed ) return false;
+                    continue;
+                }
+                if( pos + 2 <= sz && memcmp( buf + pos, "<?", 2 ) == 0 )
+                {
+                    pos += 2;
+                    bool closed = false;
+                    while( pos + 2 <= sz )
+                    {
+                        if( memcmp( buf + pos, "?>", 2 ) == 0 )
+                        {
+                            pos += 2;
+                            closed = true;
+                            break;
+                        }
+                        pos++;
+                    }
+                    if( !closed ) return false;
+                    continue;
+                }
+
+                const char c = buf[pos++];
+                if( c == '"' || c == '\'' )
+                {
+                    quote = c;
+                }
+                else if( c == '[' )
+                {
+                    subsetDepth++;
+                }
+                else if( c == ']' )
+                {
+                    if( subsetDepth > 0 ) subsetDepth--;
+                }
+                else if( c == '>' && subsetDepth == 0 )
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if( !found ) return false;
+        }
+        else
+        {
+            if( pos + 4 > sz || memcmp( buf + pos, "<svg", 4 ) != 0 ) return false;
+            if( pos + 4 >= sz ) return false;
+            const char c = buf[pos + 4];
+            return c == '>' || c == '/' || c == ':' || c == ' ' || c == '\t' || c == '\r' || c == '\n';
+        }
+    }
+    return false;
+}
+
+bool SvgImage::IsValidSignature( const uint8_t* buf, size_t size )
+{
+    char text[4096];
+    const size_t textSize = DecodeXmlPrefix( buf, size, text, sizeof( text ) );
+    return LooksLikeSvg( text, textSize );
 }

@@ -37,6 +37,7 @@ The following types of image files can be viewed with ModernCore:
 - TIFF,
 - DICOM (uncompressed only),
 - Windows icons and cursors (ICO, CUR, ANI),
+- Xcursor cursors (with animations),
 - WebP (with animations),
 - PDF,
 - SVG.

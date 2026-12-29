@@ -1601,7 +1601,7 @@ std::vector<std::string> Viewport::FindLoadableImages( const std::vector<std::st
             for( size_t i = start; i < end; i++ )
             {
                 auto loader = GetImageLoader( fileList[i].c_str(), ToneMap::Operator::PbrNeutral );
-                if( loader ) tmp[n].emplace_back( fileList[i] );
+                if( loader || IsVectorImage( fileList[i].c_str() ) ) tmp[n].emplace_back( fileList[i] );
             }
         } );
         start += batchSize;
@@ -1621,8 +1621,16 @@ void Viewport::SetFileList( std::vector<std::string>&& fileList, std::string ori
 {
     m_fileList = std::move( fileList );
     auto it = std::ranges::find( m_fileList, origin );
-    CheckPanic( it != m_fileList.end(), "Origin not found in file list" );
-    m_fileIndex = std::distance( m_fileList.begin(), it );
+    if( it == m_fileList.end() )
+    {
+        mclog( LogLevel::Warning, "Origin %s not found in file list", origin.c_str() );
+        m_fileList.insert( m_fileList.begin(), std::move( origin ) );
+        m_fileIndex = 0;
+    }
+    else
+    {
+        m_fileIndex = std::distance( m_fileList.begin(), it );
+    }
     mclog( LogLevel::Info, "File list: %zu files, current: %zu", m_fileList.size(), m_fileIndex );
 }
 

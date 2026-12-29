@@ -47,6 +47,22 @@ struct PdfLibraryLoader
     };
 };
 
+static void EnsurePdfLibrary()
+{
+    static PdfLibraryLoader loader;
+}
+
+bool PdfImage::IsValidSignature( const uint8_t* buf, size_t size )
+{
+    return size >= 5 && memcmp( buf, "%PDF-", 5 ) == 0;
+}
+
+bool PdfImage::IsSupported()
+{
+    EnsurePdfLibrary();
+    return LoadPdf != nullptr;
+}
+
 PdfImage::PdfImage( FileWrapper& file )
     : m_pdf( nullptr )
     , m_page( nullptr )
@@ -55,7 +71,7 @@ PdfImage::PdfImage( FileWrapper& file )
     uint8_t hdr[5];
     if( fread( hdr, 1, 5, file ) == 5 && memcmp( hdr, "%PDF-", 5 ) == 0 )
     {
-        static PdfLibraryLoader loader;
+        EnsurePdfLibrary();
         if( LoadPdf )
         {
             m_pdf = LoadPdf( fileno( file ), nullptr, nullptr );

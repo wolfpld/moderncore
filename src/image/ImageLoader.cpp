@@ -205,6 +205,7 @@ bool IsVectorImage( const char* path )
 
     uint8_t buf[4096];
     const size_t sz = fread( buf, 1, sizeof( buf ), file );
+    if( PdfImage::IsValidSignature( buf, sz ) && PdfImage::IsSupported() ) return true;
     return SvgImage::IsValidSignature( buf, sz );
 }
 

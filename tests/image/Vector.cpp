@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "src/image/ImageLoader.hpp"
+#include "src/image/vector/PdfImage.hpp"
 #include "src/image/vector/SvgImage.hpp"
 #include "src/util/Bitmap.hpp"
 #include "src/util/FileWrapper.hpp"
@@ -172,5 +173,12 @@ TEST_CASE( "Vector image detection", "[vector]" )
         static constexpr const char* text = "not an image";
         TempFile file = TempFile::create( text, strlen( text ) );
         REQUIRE_FALSE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "PDF detection follows poppler availability" )
+    {
+        static constexpr const char* pdf = "%PDF-1.7\n";
+        TempFile file = TempFile::create( pdf, strlen( pdf ) );
+        REQUIRE( IsVectorImage( file.path() ) == PdfImage::IsSupported() );
     }
 }

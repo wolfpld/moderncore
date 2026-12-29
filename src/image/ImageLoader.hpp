@@ -1,10 +1,14 @@
 #pragma once
 
 #include <memory>
+#include <stdint.h>
 #include <time.h>
 
 #include "util/Colorspace.hpp"
 #include "util/Tonemapper.hpp"
+
+constexpr uint32_t MaxVectorImageDimension = 16384;
+constexpr uint64_t MaxVectorImagePixels = 64ull * 1024 * 1024;
 
 class Bitmap;
 class BitmapAnim;
@@ -39,3 +43,4 @@ std::unique_ptr<ImageLoader> GetImageLoader( const std::shared_ptr<DataBuffer>& 
 
 std::unique_ptr<Bitmap> LoadImage( const char* path );
 std::unique_ptr<VectorImage> LoadVectorImage( const char* path );
+std::unique_ptr<Bitmap> RasterizeVectorImage( const VectorImage& image, int targetWidth, int targetHeight );

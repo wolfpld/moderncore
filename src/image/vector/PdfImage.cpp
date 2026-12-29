@@ -1,4 +1,5 @@
 #include <cairo.h>
+#include <climits>
 #include <dlfcn.h>
 #include <glib-object.h>
 #include <stdint.h>
@@ -67,9 +68,11 @@ PdfImage::PdfImage( FileWrapper& file )
 
                 double w, h;
                 GetPageSize( m_page, &w, &h );
-
-                m_width = w;
-                m_height = h;
+                if( w > 0 && h > 0 )
+                {
+                    m_width = w >= double( INT_MAX ) ? INT_MAX : int( w );
+                    m_height = h >= double( INT_MAX ) ? INT_MAX : int( h );
+                }
             }
         }
     }
@@ -89,10 +92,13 @@ bool PdfImage::IsValid() const
 std::unique_ptr<Bitmap> PdfImage::Rasterize( int width, int height ) const
 {
     CheckPanic( m_page, "Invalid PDF image" );
+    if( width <= 0 || height <= 0 || width > INT_MAX / 4 || m_width <= 0 || m_height <= 0 ) return nullptr;
 
-    const auto stride = cairo_format_stride_for_width( CAIRO_FORMAT_ARGB32, width );
-    auto data = new uint8_t[height * stride];
-    memset( data, 0, height * stride );
+    const int stride = cairo_format_stride_for_width( CAIRO_FORMAT_ARGB32, width );
+    if( stride <= 0 || size_t( height ) > SIZE_MAX / size_t( stride ) ) return nullptr;
+    const size_t bytes = size_t( height ) * size_t( stride );
+    auto data = new uint8_t[bytes];
+    memset( data, 0, bytes );
     auto surface = cairo_image_surface_create_for_data( data, CAIRO_FORMAT_ARGB32, width, height, stride );
     auto cr = cairo_create( surface );
     cairo_scale( cr, float( width ) / m_width, float( height ) / m_height );

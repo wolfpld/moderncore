@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <concepts>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -28,6 +30,7 @@
 #include "util/DataBuffer.hpp"
 #include "util/FileWrapper.hpp"
 #include "util/Logs.hpp"
+#include "util/VectorImage.hpp"
 #include "vector/PdfImage.hpp"
 #include "vector/SvgImage.hpp"
 
@@ -193,4 +196,34 @@ std::unique_ptr<VectorImage> LoadVectorImage( const char* path )
 
     mclog( LogLevel::Info, "Vector loaders can't open %s", path );
     return nullptr;
+}
+
+std::unique_ptr<Bitmap> RasterizeVectorImage( const VectorImage& image, int targetWidth, int targetHeight )
+{
+    int width = image.Width();
+    int height = image.Height();
+    if( width <= 0 || height <= 0 )
+    {
+        width = targetWidth;
+        height = targetHeight;
+    }
+    if( width <= 0 || height <= 0 ) return nullptr;
+
+    const uint64_t pixels = uint64_t( width ) * uint64_t( height );
+    if( width > int( MaxVectorImageDimension ) || height > int( MaxVectorImageDimension ) || pixels > MaxVectorImagePixels )
+    {
+        const int sourceWidth = width;
+        const int sourceHeight = height;
+        const double dimensionScale = std::min(
+            double( MaxVectorImageDimension ) / double( width ),
+            double( MaxVectorImageDimension ) / double( height )
+        );
+        const double pixelScale = std::sqrt( double( MaxVectorImagePixels ) / double( pixels ) );
+        const double scale = std::min( dimensionScale, pixelScale );
+        width = std::max( 1, int( double( width ) * scale ) );
+        height = std::max( 1, int( double( height ) * scale ) );
+        mclog( LogLevel::Warning, "Vector image %dx%d exceeds raster limit, rasterizing at %dx%d", sourceWidth, sourceHeight, width, height );
+    }
+
+    return image.Rasterize( width, height );
 }

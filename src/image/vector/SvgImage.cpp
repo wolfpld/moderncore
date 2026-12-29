@@ -1,7 +1,9 @@
 #include <cairo.h>
+#include <climits>
 #include <glib.h>
 #include <librsvg/rsvg.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "CairoImage.hpp"
@@ -27,10 +29,10 @@ SvgImage::SvgImage( std::shared_ptr<DataBuffer> buf )
         rsvg_handle_set_dpi( m_handle, 96 );
 
         double w, h;
-        if( rsvg_handle_get_intrinsic_size_in_pixels( m_handle, &w, &h ) )
+        if( rsvg_handle_get_intrinsic_size_in_pixels( m_handle, &w, &h ) && w > 0 && h > 0 )
         {
-            m_width = ceil( w );
-            m_height = ceil( h );
+            m_width = w >= double( INT_MAX ) ? INT_MAX : int( ceil( w ) );
+            m_height = h >= double( INT_MAX ) ? INT_MAX : int( ceil( h ) );
         }
     }
 }
@@ -51,11 +53,14 @@ std::unique_ptr<Bitmap> SvgImage::Rasterize( int width, int height ) const
     CheckPanic( m_handle, "Invalid SVG image" );
     if( !m_handle ) return nullptr;
 
+    if( width <= 0 || height <= 0 || width > INT_MAX / 4 ) return nullptr;
     CheckPanic( width - 2 * int( m_border ) > 0 && height - 2 * int( m_border ) > 0, "Invalid rasterize size (%d×%d, with %d px border)", width, height, m_border );
 
-    const auto stride = cairo_format_stride_for_width( CAIRO_FORMAT_ARGB32, width );
-    auto data = new uint8_t[height * stride];
-    memset( data, 0, height * stride );
+    const int stride = cairo_format_stride_for_width( CAIRO_FORMAT_ARGB32, width );
+    if( stride <= 0 || size_t( height ) > SIZE_MAX / size_t( stride ) ) return nullptr;
+    const size_t bytes = size_t( height ) * size_t( stride );
+    auto data = new uint8_t[bytes];
+    memset( data, 0, bytes );
     auto surface = cairo_image_surface_create_for_data( data, CAIRO_FORMAT_ARGB32, width, height, stride );
     auto cr = cairo_create( surface );
 

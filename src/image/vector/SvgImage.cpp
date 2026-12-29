@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <zlib.h>
 
 #include "CairoImage.hpp"
 #include "SvgImage.hpp"
@@ -290,9 +291,45 @@ static bool LooksLikeSvg( const char* buf, size_t sz )
     return false;
 }
 
+static size_t InflateGzipPrefix( const uint8_t* src, size_t sz, char* dst, size_t dstSize )
+{
+    z_stream strm{};
+    if( inflateInit2( &strm, 16 + MAX_WBITS ) != Z_OK ) return 0;
+
+    strm.next_in = const_cast<Bytef*>( src );
+    strm.avail_in = uInt( std::min<size_t>( sz, UINT_MAX ) );
+    strm.next_out = reinterpret_cast<Bytef*>( dst );
+    strm.avail_out = uInt( std::min<size_t>( dstSize, UINT_MAX ) );
+
+    while( strm.avail_out > 0 && strm.avail_in > 0 )
+    {
+        const int ret = inflate( &strm, Z_NO_FLUSH );
+        if( ret == Z_STREAM_END )
+        {
+            if( inflateReset( &strm ) != Z_OK ) break;
+            continue;
+        }
+        if( ret != Z_OK ) break;
+    }
+
+    const size_t produced = size_t( strm.next_out - reinterpret_cast<Bytef*>( dst ) );
+    inflateEnd( &strm );
+    return produced;
+}
+
 bool SvgImage::IsValidSignature( const uint8_t* buf, size_t size )
 {
+    uint8_t inflated[4096];
+    const uint8_t* xml = buf;
+    size_t xmlSize = size;
+
+    if( size >= 2 && buf[0] == 0x1F && buf[1] == 0x8B )
+    {
+        xmlSize = InflateGzipPrefix( buf, size, reinterpret_cast<char*>( inflated ), sizeof( inflated ) );
+        xml = inflated;
+    }
+
     char text[4096];
-    const size_t textSize = DecodeXmlPrefix( buf, size, text, sizeof( text ) );
+    const size_t textSize = DecodeXmlPrefix( xml, xmlSize, text, sizeof( text ) );
     return LooksLikeSvg( text, textSize );
 }

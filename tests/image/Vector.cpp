@@ -2,6 +2,7 @@
 #include <string.h>
 #include <string_view>
 #include <vector>
+#include <zlib.h>
 
 #include "src/image/ImageLoader.hpp"
 #include "src/image/vector/PdfImage.hpp"
@@ -13,6 +14,30 @@
 
 namespace
 {
+
+std::vector<uint8_t> Gzip( std::string_view data )
+{
+    z_stream strm{};
+    REQUIRE( deflateInit2( &strm, Z_BEST_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY ) == Z_OK );
+
+    strm.next_in = reinterpret_cast<Bytef*>( const_cast<char*>( data.data() ) );
+    strm.avail_in = uInt( data.size() );
+
+    std::vector<uint8_t> out;
+    uint8_t buf[512];
+    int ret;
+    do
+    {
+        strm.next_out = reinterpret_cast<Bytef*>( buf );
+        strm.avail_out = sizeof( buf );
+        ret = deflate( &strm, Z_FINISH );
+        REQUIRE( ret != Z_STREAM_ERROR );
+        out.insert( out.end(), buf, buf + sizeof( buf ) - strm.avail_out );
+    } while( ret != Z_STREAM_END );
+
+    deflateEnd( &strm );
+    return out;
+}
 
 class MockVectorImage : public VectorImage
 {
@@ -118,6 +143,36 @@ TEST_CASE( "SVG rasterization", "[vector]" )
     REQUIRE( center[3] <= 136 );
 }
 
+TEST_CASE( "SVGZ rasterization", "[vector]" )
+{
+    static constexpr const char* svg =
+        "<?xml version=\"1.0\"?>\n"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"4\">"
+        "<rect width=\"8\" height=\"4\" fill=\"#ffff00\" fill-opacity=\"0.5\"/>"
+        "</svg>";
+
+    const auto compressed = Gzip( svg );
+    TempFile file = TempFile::create( reinterpret_cast<const char*>( compressed.data() ), compressed.size() );
+
+    FileWrapper wrapper( file.path(), "rb" );
+    SvgImage image( wrapper );
+    REQUIRE( image.IsValid() );
+    REQUIRE( image.Width() == 8 );
+    REQUIRE( image.Height() == 4 );
+
+    auto bmp = RasterizeVectorImage( image, 64, 32 );
+    REQUIRE( bmp != nullptr );
+    REQUIRE( bmp->Width() == 8 );
+    REQUIRE( bmp->Height() == 4 );
+
+    const auto center = bmp->Data() + ( 2 * bmp->Width() + 4 ) * 4;
+    REQUIRE( center[0] >= 240 );
+    REQUIRE( center[1] >= 240 );
+    REQUIRE( center[2] == 0 );
+    REQUIRE( center[3] >= 120 );
+    REQUIRE( center[3] <= 136 );
+}
+
 TEST_CASE( "Vector image detection", "[vector]" )
 {
     SECTION( "SVG is detected" )
@@ -159,6 +214,22 @@ TEST_CASE( "Vector image detection", "[vector]" )
         }
         TempFile file = TempFile::create( data.data(), data.size() );
         REQUIRE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "SVGZ is detected" )
+    {
+        static constexpr const char* svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        const auto compressed = Gzip( svg );
+        TempFile file = TempFile::create( reinterpret_cast<const char*>( compressed.data() ), compressed.size() );
+        REQUIRE( IsVectorImage( file.path() ) );
+    }
+
+    SECTION( "Gzip-compressed non-vector file is rejected" )
+    {
+        static constexpr const char* text = "not an image";
+        const auto compressed = Gzip( text );
+        TempFile file = TempFile::create( reinterpret_cast<const char*>( compressed.data() ), compressed.size() );
+        REQUIRE_FALSE( IsVectorImage( file.path() ) );
     }
 
     SECTION( "Truncated svg tag is rejected" )

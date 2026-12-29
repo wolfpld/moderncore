@@ -743,6 +743,7 @@ if(BUILD_TESTS)
         ${JPEG_INCLUDE_DIRS}
         ${PNG_INCLUDE_DIRS}
         ${TIFF_INCLUDE_DIRS}
+        ${ZLIB_INCLUDE_DIRS}
     )
     target_link_libraries(mcoreimage_tests PRIVATE
         Catch2::Catch2WithMain
@@ -751,6 +752,7 @@ if(BUILD_TESTS)
         ${LCMS_LINK_LIBRARIES}
         ${PNG_LINK_LIBRARIES}
         ${TIFF_LINK_LIBRARIES}
+        ${ZLIB_LINK_LIBRARIES}
     )
     if(NOT BUILD_SHARED_LIBS)
         target_link_libraries(mcoreimage_tests PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcoreimage>" "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcoreutil>")

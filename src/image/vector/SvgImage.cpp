@@ -4,6 +4,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "CairoImage.hpp"
 #include "SvgImage.hpp"
 #include "util/Bitmap.hpp"
 #include "util/DataBuffer.hpp"
@@ -67,20 +68,7 @@ std::unique_ptr<Bitmap> SvgImage::Rasterize( int width, int height ) const
         return nullptr;
     }
 
-    auto img = std::make_unique<Bitmap>( width, height );
-    auto dst = (uint32_t*)img->Data();
-    auto src = data;
-
-    while( height-- )
-    {
-        for( int x = 0; x < width; x++ )
-        {
-            uint32_t px = *(uint32_t*)src;
-            *dst++ = ( px & 0xFF00FF00 ) | ( px & 0x00FF0000 ) >> 16 | ( px & 0x000000FF ) << 16;
-            src += 4;
-        }
-        src += stride - width * 4;
-    }
+    auto img = CairoToBitmap( surface );
 
     cairo_destroy( cr );
     cairo_surface_destroy( surface );

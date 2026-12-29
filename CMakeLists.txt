@@ -735,6 +735,7 @@ if(BUILD_TESTS)
     # tests - image
     set(MCOREIMAGE_TESTS_SRC
         tests/image/RowSink.cpp
+        tests/image/Vector.cpp
     )
     add_executable(mcoreimage_tests ${MCOREIMAGE_TESTS_SRC})
     target_include_directories(mcoreimage_tests PRIVATE

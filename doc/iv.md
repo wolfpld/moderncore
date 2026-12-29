@@ -63,6 +63,8 @@ When you open a single image, its directory will be scanned for other images so 
 
 You can pan the image by holding down the right mouse button. Zoom is done with the mouse wheel. The left mouse button is used to draw a selection rectangle and to change or cancel it. Animated images play automatically.
 
+Vector images (SVG, PDF) are rasterized when loaded. If the image does not specify an intrinsic size, the render window size is used.
+
 Keybindings:
  - `1` sets the zoom level to 100%.
  - `2` sets the zoom level to 200%.
@@ -79,7 +81,3 @@ Keybindings:
  - `Ctrl+V` pastes an image from the clipboard.
  - `Ctrl+S` saves the image to a file.
  - `H` toggles between SDR and HDR mode.
-
-### Future plans
-
- - Load vector images (SVG, PDF).

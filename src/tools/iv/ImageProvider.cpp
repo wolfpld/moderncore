@@ -14,6 +14,7 @@
 #include "util/MemoryBuffer.hpp"
 #include "util/TaskDispatch.hpp"
 #include "util/Colorspace.hpp"
+#include "util/VectorImage.hpp"
 
 struct ImageProvider::Job
 {
@@ -256,6 +257,18 @@ void ImageProvider::Worker()
         try
         {
             loader = makeLoader();
+            if( !loader && job.fd < 0 )
+            {
+                auto vector = LoadVectorImage( job.path.c_str() );
+                if( vector )
+                {
+                    bitmap = RasterizeVectorImage( *vector, int( job.flags.targetWidth ), int( job.flags.targetHeight ) );
+                    if( bitmap )
+                    {
+                        mclog( LogLevel::Info, "Vector image rasterized: %ux%u", bitmap->Width(), bitmap->Height() );
+                    }
+                }
+            }
             bool animated = loader && loader->IsAnimated();
             if( loader && !animated && job.chunkSink && loader->SupportsChunks() )
             {

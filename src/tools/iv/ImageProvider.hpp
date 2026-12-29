@@ -34,6 +34,8 @@ public:
     {
         int dndFd;
         bool preserveView;
+        uint32_t targetWidth;
+        uint32_t targetHeight;
     };
 
     struct ReturnData

@@ -188,9 +188,19 @@ Viewport::~Viewport()
 void Viewport::LoadImage( const char* path, bool scanDirectory, bool preserveView )
 {
     ZoneScoped;
+    VkExtent2D target;
+    if( preserveView )
+    {
+        std::lock_guard viewLock( *m_view );
+        target = m_view->HasBitmap() ? m_view->GetBitmapExtent() : m_window->GetSize();
+    }
+    else
+    {
+        target = m_window->GetSize();
+    }
     std::lock_guard lock( m_lock );
     StopAnimationTimer();
-    const auto id = m_provider->LoadImage( path, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, { .preserveView = preserveView }, m_view->ChunkSinkFactory() );
+    const auto id = m_provider->LoadImage( path, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, { .preserveView = preserveView, .targetWidth = target.width, .targetHeight = target.height }, m_view->ChunkSinkFactory() );
     ZoneTextF( "id %ld", id );
 
     const auto oldJob = m_currentJob;
@@ -230,7 +240,8 @@ void Viewport::LoadImage( int fd, const char* origin, int dndFd )
     StopAnimationTimer();
     m_currentJob = -1;
     m_provider->CancelAll();
-    m_currentJob = m_provider->LoadImage( fd, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, origin, { .dndFd = dndFd }, m_view->ChunkSinkFactory() );
+    const auto target = m_window->GetSize();
+    m_currentJob = m_provider->LoadImage( fd, m_hdr && m_window->HdrCapable(), Method( ImageHandler ), this, origin, { .dndFd = dndFd, .targetWidth = target.width, .targetHeight = target.height }, m_view->ChunkSinkFactory() );
     ZoneTextF( "id %ld", m_currentJob );
     SetBusy();
 }

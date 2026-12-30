@@ -2895,10 +2895,11 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
             return false;
         }
 
-        constexpr size_t slicePixels = 16 * 1024;
+        constexpr size_t slicePixels = 8 * 1024;
         std::atomic<bool> chunkFailed{ false };
-        auto queueFusedGain = [&]( uint8_t* src, half_float::half* dst, const half_float::half* gm, size_t px ) {
-            chunkFailed.store( false, std::memory_order_relaxed );
+        auto queueFusedGain = [&]( uint8_t* src, half_float::half* dst, const half_float::half* gm, size_t px,
+                                   bool resetFailure = true ) {
+            if( resetFailure ) chunkFailed.store( false, std::memory_order_relaxed );
             for( size_t off = 0; off < px; )
             {
                 const size_t s = std::min( px - off, slicePixels );
@@ -3029,7 +3030,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         bool altWarned = false;
         uint32_t row = 0;
 
-        constexpr size_t slicePixels = 16 * 1024;
+        constexpr size_t slicePixels = 8 * 1024;
         std::atomic<bool> chunkFailed{ false };
         int slot = 0;
         bool pending = false;

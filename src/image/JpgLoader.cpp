@@ -129,6 +129,10 @@ bool HasColorspaceExtensions()
 
     cinfo.err = jpeg_std_error( &jerr.pub );
 
+    jerr.pub.error_exit = []( j_common_ptr ci ) {
+        longjmp( ( (JpgErrorMgr*)ci->err )->setjmp_buffer, 1 );
+    };
+
     if( setjmp( jerr.setjmp_buffer ) )
     {
         jpeg_destroy_compress( &cinfo );

@@ -16,6 +16,8 @@ struct Channel;
 struct GainMapDecode;
 struct jpeg_decompress_struct;
 
+bool HasJpegColorspaceExtensions();
+
 class JpgLoader : public ImageLoader
 {
 public:

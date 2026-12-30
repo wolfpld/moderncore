@@ -119,38 +119,37 @@ struct GainMapDecode
     std::thread thread;
 };
 
-namespace
-{
-bool HasColorspaceExtensions()
+bool HasJpegColorspaceExtensions()
 {
 #ifdef JCS_EXTENSIONS
-    jpeg_compress_struct cinfo;
-    JpgErrorMgr jerr;
-
-    cinfo.err = jpeg_std_error( &jerr.pub );
-
-    jerr.pub.error_exit = []( j_common_ptr ci ) {
-        longjmp( ( (JpgErrorMgr*)ci->err )->setjmp_buffer, 1 );
-    };
-
-    if( setjmp( jerr.setjmp_buffer ) )
-    {
+    static const bool supported = [] {
+        jpeg_compress_struct cinfo{};
+        JpgErrorMgr jerr;
+        cinfo.err = jpeg_std_error( &jerr.pub );
+        jerr.pub.error_exit = []( j_common_ptr ci ) {
+            longjmp( ( (JpgErrorMgr*)ci->err )->setjmp_buffer, 1 );
+        };
+        if( setjmp( jerr.setjmp_buffer ) )
+        {
+            jpeg_destroy_compress( &cinfo );
+            return false;
+        }
+        jpeg_create_compress( &cinfo );
+        cinfo.input_components = 3;
+        jpeg_set_defaults( &cinfo );
+        cinfo.in_color_space = JCS_EXT_RGB;
+        jpeg_default_colorspace( &cinfo );
         jpeg_destroy_compress( &cinfo );
-        return false;
-    }
-
-    jpeg_create_compress( &cinfo );
-    cinfo.input_components = 3;
-    jpeg_set_defaults( &cinfo );
-    cinfo.in_color_space = JCS_EXT_RGB;
-    jpeg_default_colorspace( &cinfo );
-    jpeg_destroy_compress( &cinfo );
-
-    return true;
+        return true;
+    }();
+    return supported;
 #else
     return false;
 #endif
 }
+
+namespace
+{
 
 struct CmsProfileHandle
 {
@@ -426,7 +425,7 @@ std::unique_ptr<Bitmap> JpgLoader::LoadNoColorspace()
 {
     if( !m_cinfo && !Open() ) return nullptr;
 
-    static const bool extensions = HasColorspaceExtensions();
+    static const bool extensions = HasJpegColorspaceExtensions();
 
     JpgErrorMgr jerr;
     m_cinfo->err = jpeg_std_error( &jerr.pub );
@@ -1317,7 +1316,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
         return true;
     }
 
-    static const bool extensions = HasColorspaceExtensions();
+    static const bool extensions = HasJpegColorspaceExtensions();
 
     cmsHTRANSFORM volatile transform = nullptr;
     FastIccTransform* volatile fast = nullptr;
@@ -1914,7 +1913,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     }
     if( altProfile ) altIcc = std::make_unique<IccTransform>( altProfile.get(), profileOut.get() );
 
-    static const bool extensions = HasColorspaceExtensions();
+    static const bool extensions = HasJpegColorspaceExtensions();
     constexpr size_t targetPixels = size_t( 2 ) * 1024 * 1024;
     const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( height, (uint32_t)( targetPixels / std::max<size_t>( width, 1 ) ) ) );
     const bool direct = m_cmyk || extensions;

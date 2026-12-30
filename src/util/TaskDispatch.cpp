@@ -4,9 +4,10 @@
 #include "TaskDispatch.hpp"
 #include "util/Logs.hpp"
 
-TaskDispatch::TaskDispatch( size_t workers, const char* name )
-    : m_exit( false )
-    , m_jobs( 0 )
+TaskDispatch::TaskDispatch( size_t workers, const char* name, size_t numQueues )
+    : m_queues( numQueues )
+    , m_pendingTasks( 0 )
+    , m_exit( false )
     , m_numWorkers( workers )
     , m_initDone( false )
 {
@@ -18,7 +19,7 @@ TaskDispatch::TaskDispatch( size_t workers, const char* name )
         m_workers.reserve( workers );
         for( size_t i=0; i<workers; i++ )
         {
-            m_workers.emplace_back( [this, name, i]{ SetName( name, i ); Worker(); } );
+            m_workers.emplace_back( [this, name, i]{ SetName( name, i ); Worker( i ); } );
         }
     } );
 }
@@ -28,9 +29,8 @@ TaskDispatch::~TaskDispatch()
     WaitInit();
 
     m_exit.store( true, std::memory_order_release );
-    m_queueLock.lock();
-    m_cvWork.notify_all();
-    m_queueLock.unlock();
+    m_pendingTasks.fetch_add( 1, std::memory_order_release );
+    m_pendingTasks.notify_all();
 
     for( auto& worker : m_workers )
     {
@@ -50,50 +50,82 @@ void TaskDispatch::WaitInit()
     }
 }
 
-void TaskDispatch::Queue( const std::function<void(void)>& f )
+void TaskDispatch::Queue( const std::function<void(void)>& f, size_t queue )
 {
-    std::lock_guard lock( m_queueLock );
-    m_queue.emplace_back( f );
-    m_cvWork.notify_one();
-}
-
-void TaskDispatch::Queue( std::function<void(void)>&& f )
-{
-    std::lock_guard lock( m_queueLock );
-    m_queue.emplace_back( std::move( f ) );
-    m_cvWork.notify_one();
-}
-
-void TaskDispatch::Sync()
-{
-    std::unique_lock lock( m_queueLock );
-    while( !m_queue.empty() )
+    QueueControl& q = m_queues[queue];
     {
-        auto f = std::move( m_queue.back() );
-        m_queue.pop_back();
+        std::lock_guard lock( q.lock );
+        q.tasks.emplace_back( f );
+        m_pendingTasks.fetch_add( 1, std::memory_order_release );
+    }
+    m_pendingTasks.notify_one();
+}
+
+void TaskDispatch::Queue( std::function<void(void)>&& f, size_t queue )
+{
+    QueueControl& q = m_queues[queue];
+    {
+        std::lock_guard lock( q.lock );
+        q.tasks.emplace_back( std::move( f ) );
+        m_pendingTasks.fetch_add( 1, std::memory_order_release );
+    }
+    m_pendingTasks.notify_one();
+}
+
+void TaskDispatch::Sync( size_t queue )
+{
+    QueueControl& q = m_queues[queue];
+    std::unique_lock lock( q.lock );
+    while( !q.tasks.empty() )
+    {
+        auto f = std::move( q.tasks.back() );
+        q.tasks.pop_back();
+        q.jobs++;
+        m_pendingTasks.fetch_sub( 1, std::memory_order_relaxed );
         lock.unlock();
         f();
         lock.lock();
+        q.jobs--;
+        if( q.jobs == 0 && q.tasks.empty() ) q.cv.notify_all();
     }
-    m_cvJobs.wait( lock, [this]{ return m_jobs == 0; } );
+    q.cv.wait( lock, [&q]{ return q.jobs == 0 && q.tasks.empty(); } );
 }
 
-void TaskDispatch::Worker()
+void TaskDispatch::Worker( size_t workerId )
 {
+    const size_t numQueues = m_queues.size();
+    size_t nextQueue = workerId % numQueues;
     for(;;)
     {
-        std::unique_lock lock( m_queueLock );
-        m_cvWork.wait( lock, [this]{ return !m_queue.empty() || m_exit.load( std::memory_order_acquire ); } );
         if( m_exit.load( std::memory_order_acquire ) ) return;
-        auto f = std::move( m_queue.back() );
-        m_queue.pop_back();
-        m_jobs++;
-        lock.unlock();
-        f();
-        lock.lock();
-        m_jobs--;
-        if( m_jobs == 0 && m_queue.empty() ) m_cvJobs.notify_all();
-        lock.unlock();
+        if( m_pendingTasks.load( std::memory_order_acquire ) == 0 )
+        {
+            m_pendingTasks.wait( 0, std::memory_order_acquire );
+            continue;
+        }
+
+        bool ran = false;
+        for( size_t n=0; n<numQueues; n++ )
+        {
+            const size_t qi = ( nextQueue + n ) % numQueues;
+            QueueControl& q = m_queues[qi];
+            std::unique_lock lock( q.lock, std::try_to_lock );
+            if( !lock.owns_lock() || q.tasks.empty() ) continue;
+
+            auto f = std::move( q.tasks.back() );
+            q.tasks.pop_back();
+            q.jobs++;
+            m_pendingTasks.fetch_sub( 1, std::memory_order_relaxed );
+            lock.unlock();
+            nextQueue = ( qi + 1 ) % numQueues;
+            f();
+            lock.lock();
+            q.jobs--;
+            if( q.jobs == 0 && q.tasks.empty() ) q.cv.notify_all();
+            ran = true;
+            break;
+        }
+        if( !ran ) std::this_thread::yield();
     }
 }
 

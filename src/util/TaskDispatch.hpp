@@ -12,29 +12,36 @@
 class TaskDispatch
 {
 public:
-    TaskDispatch( size_t workers, const char* name );
+    TaskDispatch( size_t workers, const char* name, size_t numQueues = 1 );
     ~TaskDispatch();
 
     NoCopy( TaskDispatch );
 
     void WaitInit();
 
-    void Queue( const std::function<void(void)>& f );
-    void Queue( std::function<void(void)>&& f );
+    void Queue( const std::function<void(void)>& f, size_t queue = 0 );
+    void Queue( std::function<void(void)>&& f, size_t queue = 0 );
 
-    void Sync();
+    void Sync( size_t queue = 0 );
 
     [[nodiscard]] size_t NumWorkers() const { return m_numWorkers; }
+    [[nodiscard]] size_t NumQueues() const { return m_queues.size(); }
 
 private:
-    void Worker();
+    struct QueueControl
+    {
+        std::vector<std::function<void(void)>> tasks;
+        std::mutex lock;
+        std::condition_variable cv;
+        size_t jobs = 0;
+    };
+
+    void Worker( size_t workerId );
     void SetName( const char* name, size_t num );
 
-    std::vector<std::function<void(void)>> m_queue;
-    std::mutex m_queueLock;
-    std::condition_variable m_cvWork, m_cvJobs;
+    std::vector<QueueControl> m_queues;
+    std::atomic<size_t> m_pendingTasks;
     std::atomic<bool> m_exit;
-    size_t m_jobs;
 
     std::vector<std::thread> m_workers;
     size_t m_numWorkers;

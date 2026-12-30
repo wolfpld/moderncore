@@ -300,3 +300,68 @@ TEST_CASE( "TaskDispatch edge cases", "[taskdispatch][edge]" )
         REQUIRE( counter.load() == 1000 );
     }
 }
+
+TEST_CASE( "TaskDispatch multiple queues", "[taskdispatch][queues]" )
+{
+    SECTION( "Queues execute independently" )
+    {
+        TaskDispatch dispatch( 2, "queues", 2 );
+        dispatch.WaitInit();
+        REQUIRE( dispatch.NumQueues() == 2 );
+
+        std::atomic<int> q0{ 0 };
+        std::atomic<int> q1{ 0 };
+        dispatch.Queue( [&q0] { q0++; }, 0 );
+        dispatch.Queue( [&q1] { q1++; }, 1 );
+
+        dispatch.Sync( 0 );
+        dispatch.Sync( 1 );
+        REQUIRE( q0.load() == 1 );
+        REQUIRE( q1.load() == 1 );
+    }
+
+    SECTION( "Sync waits only for the selected queue" )
+    {
+        TaskDispatch dispatch( 2, "queue-isolation", 2 );
+        dispatch.WaitInit();
+
+        std::atomic<bool> q1Started{ false };
+        std::atomic<bool> q1Release{ false };
+        dispatch.Queue( [&] {
+            q1Started = true;
+            while( !q1Release.load() ) std::this_thread::yield();
+        }, 1 );
+
+        while( !q1Started.load() ) std::this_thread::yield();
+
+        dispatch.Sync( 0 );
+        q1Release = true;
+        dispatch.Sync( 1 );
+    }
+
+    SECTION( "Workers rotate across queues" )
+    {
+        TaskDispatch dispatch( 1, "queue-rotation", 2 );
+        dispatch.WaitInit();
+
+        std::atomic<bool> stop{ false };
+        std::atomic<bool> q1Done{ false };
+        std::function<void(void)> spin;
+        spin = [&] {
+            if( !stop.load() ) dispatch.Queue( spin, 0 );
+        };
+        dispatch.Queue( spin, 0 );
+        dispatch.Queue( [&] { q1Done = true; }, 1 );
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds( 500 );
+        while( !q1Done.load() && std::chrono::steady_clock::now() < deadline )
+        {
+            std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+        }
+        const bool timely = q1Done.load();
+        stop = true;
+        dispatch.Sync( 0 );
+        dispatch.Sync( 1 );
+        REQUIRE( timely );
+    }
+}

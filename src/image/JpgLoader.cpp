@@ -1725,12 +1725,25 @@ static void ConvertGainMapGrayRow( const uint8_t* src, half_float::half* dst, ui
 
 static void ConvertGainMapRgbRow( const uint8_t* src, half_float::half* dst, uint32_t width, const half_float::half (*luts)[256] )
 {
+    const auto* l0 = reinterpret_cast<const uint16_t*>( luts[0] );
+    const auto* l1 = reinterpret_cast<const uint16_t*>( luts[1] );
+    const auto* l2 = reinterpret_cast<const uint16_t*>( luts[2] );
+    const uint16_t one = [] {
+        half_float::half h( 1.f );
+        uint16_t bits;
+        memcpy( &bits, &h, sizeof( bits ) );
+        return bits;
+    }();
+    auto* out = reinterpret_cast<uint8_t*>( dst );
     for( uint32_t x = 0; x < width; x++ )
     {
-        *dst++ = luts[0][*src++];
-        *dst++ = luts[1][*src++];
-        *dst++ = luts[2][*src++];
-        *dst++ = half_float::half( 1.f );
+        const uint64_t v = uint64_t( l0[src[0]] )
+                         | ( uint64_t( l1[src[1]] ) << 16 )
+                         | ( uint64_t( l2[src[2]] ) << 32 )
+                         | ( uint64_t( one ) << 48 );
+        memcpy( out, &v, sizeof( v ) );
+        out += sizeof( v );
+        src += 3;
     }
 }
 

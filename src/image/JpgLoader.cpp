@@ -268,7 +268,8 @@ void ConvertToHalf( TaskDispatch* td, const float* src, half_float::half* dst, s
 struct JpgBandDecoder
 {
     static std::unique_ptr<JpgBandDecoder> Create( jpeg_decompress_struct* cinfo, const uint8_t* data, size_t size,
-                                                   TaskDispatch* td, size_t queue, bool gainMap = false ) try
+                                                   TaskDispatch* td, size_t queue, bool gainMap = false,
+                                                   bool direct = false ) try
     {
         if( !cinfo || !data || size < 4 || !td || td->NumWorkers() < 2 ) return nullptr;
         if( cinfo->progressive_mode || cinfo->arith_code || cinfo->data_precision != 8 ) return nullptr;
@@ -465,18 +466,24 @@ struct JpgBandDecoder
         // Choose a band size that balances restart-interval granularity,
         // halo overhead, setup cost and slot memory. A wave of bands is decoded
         // and consumed together; the main thread participates in each wave.
+        // Direct decoding writes every band straight to its final rows, so it
+        // has no slot memory limit and runs all bands in one task batch.
         const uint32_t haloIntervals = vmax > 1 ? 1 : 0;
         constexpr size_t slotBudget = size_t( 12 ) * 1024 * 1024;
         constexpr double setupCost = 0.5;
+        const uint32_t participants = (uint32_t)td->NumWorkers() + 1;
         uint32_t bestG = 0, bestBands = 0;
         double bestCost = 1e100;
         for( uint32_t g = 1; g <= totalIntervals; g++ )
         {
             const uint32_t bands = ( totalIntervals + g - 1 ) / g;
-            const uint32_t slots = std::min<uint32_t>( (uint32_t)td->NumWorkers() + 1, bands );
-            const uint64_t rowsPerBand = uint64_t( g ) * intervalRows * mcuRowH;
-            const uint64_t bytes = uint64_t( slots ) * rowsPerBand * w * bpp;
-            if( bytes > slotBudget ) continue;
+            const uint32_t slots = std::min<uint32_t>( participants, bands );
+            if( !direct )
+            {
+                const uint64_t rowsPerBand = uint64_t( g ) * intervalRows * mcuRowH;
+                const uint64_t bytes = uint64_t( slots ) * rowsPerBand * w * bpp;
+                if( bytes > slotBudget ) continue;
+            }
             const uint32_t waves = ( bands + slots - 1 ) / slots;
             const double cost = double( waves ) * ( double( g ) + 2.0 * haloIntervals + setupCost );
             if( cost < bestCost )
@@ -491,9 +498,9 @@ struct JpgBandDecoder
         auto decoder = std::unique_ptr<JpgBandDecoder>( new JpgBandDecoder( data, std::move( header ), sofHeightOffset,
                                                                             prefixEnd, scanEnd, w, h, dri, mcuRowH, intervalRows,
                                                                             vmax, totalIntervals, bestG, bestBands,
-                                                                            std::move( rsts ), td, queue, outSpace, bpp ) );
-        mclog( LogLevel::Debug, "JPEG: parallel band decode enabled: %u bands, %u rows per band%s",
-               bestBands, bestG * intervalRows * mcuRowH, gainMap ? ", gain map" : "" );
+                                                                            std::move( rsts ), td, queue, outSpace, bpp, direct ) );
+        mclog( LogLevel::Debug, "JPEG: parallel band decode enabled: %u bands, %u rows per band%s%s",
+               bestBands, bestG * intervalRows * mcuRowH, gainMap ? ", gain map" : "", direct ? ", direct" : "" );
         return decoder;
     }
     catch( const std::bad_alloc& )
@@ -507,36 +514,63 @@ struct JpgBandDecoder
     }
     NoCopy( JpgBandDecoder );
 
+    [[nodiscard]] uint32_t Slots() const { return (uint32_t)m_slots.size(); }
+
+    [[nodiscard]] bool DecodeAll( uint8_t* dst )
+    {
+        for( uint32_t b = 0; b < m_bands; b++ )
+        {
+            const uint32_t y0 = b * m_rowsPerBand;
+            m_td->Queue( [this, b, dst, y0] { DecodeBand( b, dst + (size_t)y0 * m_width * m_bpp ); }, m_queue );
+        }
+        m_td->Sync( m_queue );
+        return !m_failed.load( std::memory_order_relaxed );
+    }
+
+    [[nodiscard]] bool NeedsWave() const
+    {
+        if( m_row >= m_height ) return false;
+        const uint32_t band = m_row / m_rowsPerBand;
+        return band < m_waveStart || band >= m_waveStart + m_waveCount;
+    }
+
+    [[nodiscard]] bool ReadRowsView( uint8_t*& data, uint32_t& rows, uint32_t want )
+    {
+        if( m_row >= m_height || want == 0 ) return false;
+        if( m_failed.load( std::memory_order_relaxed ) ) return false;
+        const uint32_t band = m_row / m_rowsPerBand;
+        if( band < m_waveStart || band >= m_waveStart + m_waveCount )
+        {
+            m_td->Sync( m_queue );
+            if( m_failed.load( std::memory_order_relaxed ) ) return false;
+            m_waveStart = band;
+            m_waveCount = std::min<uint32_t>( (uint32_t)m_slots.size(), m_bands - band );
+            for( uint32_t i = 0; i < m_waveCount; i++ )
+            {
+                const uint32_t b = band + i;
+                uint8_t* slot = m_slots[i].get();
+                m_td->Queue( [this, b, slot] { DecodeBand( b, slot ); }, m_queue );
+            }
+            m_td->Sync( m_queue );
+            if( m_failed.load( std::memory_order_relaxed ) ) return false;
+        }
+        const uint32_t y0 = band * m_rowsPerBand;
+        const uint32_t off = m_row - y0;
+        rows = std::min<uint32_t>( std::min<uint32_t>( want, m_height - m_row ), m_rowsPerBand - off );
+        data = m_slots[band - m_waveStart].get() + (size_t)off * m_width * m_bpp;
+        m_row += rows;
+        return true;
+    }
+
     uint32_t ReadRows( uint8_t* dst, uint32_t want )
     {
         uint32_t n = 0;
-        while( n < want && m_row < m_height )
+        while( n < want )
         {
-            if( m_failed.load( std::memory_order_relaxed ) ) return n;
-            const uint32_t band = m_row / m_rowsPerBand;
-            if( band < m_waveStart || band >= m_waveStart + m_waveCount )
-            {
-                m_td->Sync( m_queue );
-                if( m_failed.load( std::memory_order_relaxed ) ) return n;
-                m_waveStart = band;
-                m_waveCount = std::min<uint32_t>( (uint32_t)m_slots.size(), m_bands - band );
-                for( uint32_t i = 0; i < m_waveCount; i++ )
-                {
-                    const uint32_t b = band + i;
-                    uint8_t* slot = m_slots[i].get();
-                    m_td->Queue( [this, b, i, slot] { DecodeBand( b, i, slot ); }, m_queue );
-                }
-                m_td->Sync( m_queue );
-                if( m_failed.load( std::memory_order_relaxed ) ) return n;
-            }
-            const uint32_t y0 = band * m_rowsPerBand;
-            const uint32_t off = m_row - y0;
-            const uint32_t rows = std::min<uint32_t>( std::min<uint32_t>( want - n, m_height - m_row ),
-                                                      m_rowsPerBand - off );
-            memcpy( dst + (size_t)n * m_width * m_bpp,
-                    m_slots[band - m_waveStart].get() + (size_t)off * m_width * m_bpp,
-                    (size_t)rows * m_width * m_bpp );
-            m_row += rows;
+            uint8_t* src = nullptr;
+            uint32_t rows = 0;
+            if( !ReadRowsView( src, rows, want - n ) ) break;
+            memcpy( dst + (size_t)n * m_width * m_bpp, src, (size_t)rows * m_width * m_bpp );
             n += rows;
         }
         return n;
@@ -612,7 +646,7 @@ private:
                     size_t prefixEnd, size_t scanEnd, uint32_t width, uint32_t height, unsigned dri,
                     uint32_t mcuRowH, uint32_t intervalRows, uint32_t vmax, uint32_t totalIntervals,
                     uint32_t intervalsPerBand, uint32_t bands, std::vector<size_t> rsts, TaskDispatch* td, size_t queue,
-                    J_COLOR_SPACE outSpace, int bpp )
+                    J_COLOR_SPACE outSpace, int bpp, bool direct )
         : m_data( data )
         , m_header( std::move( header ) )
         , m_sofHeightOffset( sofHeightOffset )
@@ -634,19 +668,17 @@ private:
         , m_outSpace( outSpace )
         , m_bpp( bpp )
     {
+        if( direct ) return;
         const uint32_t slots = std::min<uint32_t>( (uint32_t)td->NumWorkers() + 1, bands );
         m_slots.resize( slots );
-        m_headers.resize( slots );
-        m_cinfos.resize( slots );
         const size_t slotBytes = (size_t)m_width * m_bpp * m_rowsPerBand;
         for( uint32_t i = 0; i < slots; i++ )
         {
             m_slots[i].reset( new uint8_t[slotBytes] );
-            m_headers[i] = m_header;
         }
     }
 
-    void DecodeBand( uint32_t band, uint32_t slot, uint8_t* dst )
+    void DecodeBand( uint32_t band, uint8_t* dst )
     {
         static const uint8_t eoi[2] = { 0xFF, 0xD9 };
         const uint32_t startInt = band * m_intervalsPerBand;
@@ -667,7 +699,7 @@ private:
         const uint32_t decodedEndRow = std::min<uint32_t>( decEndInt * m_intervalRows * m_mcuRowH, m_height );
         const uint32_t synthHeight = decodedEndRow - baseRow;
 
-        auto& header = m_headers[slot];
+        auto header = m_header;
         const uint32_t sh = synthHeight;
         header[m_sofHeightOffset] = (uint8_t)( sh >> 8 );
         header[m_sofHeightOffset + 1] = (uint8_t)( sh & 0xFF );
@@ -678,9 +710,9 @@ private:
             bool truncated = false;
         } bandErr;
 
-        auto& c = m_cinfos[slot];
-        memset( &c, 0, sizeof( c ) );
-        c.err = jpeg_std_error( &bandErr.err.pub );
+        auto cOwner = std::make_unique<jpeg_decompress_struct>();
+        auto* c = cOwner.get();
+        c->err = jpeg_std_error( &bandErr.err.pub );
         bandErr.err.pub.error_exit = []( j_common_ptr ci ) {
             longjmp( ( (JpgErrorMgr*)ci->err )->setjmp_buffer, 1 );
         };
@@ -696,13 +728,13 @@ private:
         };
         if( setjmp( bandErr.err.setjmp_buffer ) )
         {
-            bandErr.err.pub.output_message( (j_common_ptr)&c );
-            jpeg_destroy_decompress( &c );
+            bandErr.err.pub.output_message( (j_common_ptr)c );
+            jpeg_destroy_decompress( c );
             m_failed.store( true, std::memory_order_relaxed );
             return;
         }
-        jpeg_create_decompress( &c );
-        c.client_data = &bandErr;
+        jpeg_create_decompress( c );
+        c->client_data = &bandErr;
 
         BandSrc src{};
         src.p[0] = header.data();
@@ -716,20 +748,20 @@ private:
         src.pub.skip_input_data = SkipSrc;
         src.pub.resync_to_restart = ResyncSrc;
         src.pub.term_source = TermSrc;
-        c.src = &src.pub;
+        c->src = &src.pub;
 
-        jpeg_read_header( &c, TRUE );
-        c.out_color_space = m_outSpace;
+        jpeg_read_header( c, TRUE );
+        c->out_color_space = m_outSpace;
         // Start with a zero restart counter so the first MCU initializes the
         // entropy decoder from a synthetic RST0; the real markers then follow.
-        c.restart_interval = 0;
-        jpeg_start_decompress( &c );
-        c.restart_interval = m_dri;
-        c.unread_marker = 0xD0;
+        c->restart_interval = 0;
+        jpeg_start_decompress( c );
+        c->restart_interval = m_dri;
+        c->unread_marker = 0xD0;
 
-        if( c.output_width != m_width || c.output_height != synthHeight || c.output_components != m_bpp )
+        if( c->output_width != m_width || c->output_height != synthHeight || c->output_components != m_bpp )
         {
-            jpeg_destroy_decompress( &c );
+            jpeg_destroy_decompress( c );
             m_failed.store( true, std::memory_order_relaxed );
             return;
         }
@@ -743,9 +775,9 @@ private:
             while( s < skipRows )
             {
                 JSAMPROW rp = dst;
-                if( jpeg_read_scanlines( &c, &rp, 1 ) != 1 )
+                if( jpeg_read_scanlines( c, &rp, 1 ) != 1 )
                 {
-                    jpeg_destroy_decompress( &c );
+                    jpeg_destroy_decompress( c );
                     m_failed.store( true, std::memory_order_relaxed );
                     return;
                 }
@@ -762,10 +794,10 @@ private:
             {
                 rows[i] = dst + (size_t)( n + i ) * m_width * m_bpp;
             }
-            const JDIMENSION got = jpeg_read_scanlines( &c, rows, batch );
+            const JDIMENSION got = jpeg_read_scanlines( c, rows, batch );
             if( got == 0 )
             {
-                jpeg_destroy_decompress( &c );
+                jpeg_destroy_decompress( c );
                 m_failed.store( true, std::memory_order_relaxed );
                 return;
             }
@@ -774,7 +806,7 @@ private:
 
         // Bottom halo rows are intentionally left unread; decoding them would
         // only produce output that is discarded.
-        jpeg_destroy_decompress( &c );
+        jpeg_destroy_decompress( c );
         if( bandErr.truncated ) m_failed.store( true, std::memory_order_relaxed );
     }
 
@@ -799,8 +831,6 @@ private:
     J_COLOR_SPACE m_outSpace;
     int m_bpp;
     std::vector<std::unique_ptr<uint8_t[]>> m_slots;
-    std::vector<std::vector<uint8_t>> m_headers;
-    std::vector<jpeg_decompress_struct> m_cinfos;
     uint32_t m_row = 0;
     uint32_t m_waveStart = 0;
     uint32_t m_waveCount = 0;
@@ -1037,6 +1067,13 @@ std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
 {
     auto bmp = LoadNoColorspace();
     if( !bmp ) return nullptr;
+    ApplySdrTransform( bmp.get() );
+    return bmp;
+}
+
+void JpgLoader::ApplySdrTransform( Bitmap* bmp )
+{
+    if( !m_iccData && !m_cmyk ) return;
 
     cmsHPROFILE profileIn = nullptr;
     auto profileOut = cmsCreate_sRGBProfile();
@@ -1074,7 +1111,6 @@ std::unique_ptr<Bitmap> JpgLoader::DecodeSdrFull()
     cmsCloseProfile( profileOut );
 
     if( m_cmyk ) bmp->SetAlpha( 0xFF );
-    return bmp;
 }
 
 namespace
@@ -1789,6 +1825,33 @@ std::unique_ptr<Bitmap> JpgLoader::Load()
 {
     if( !m_cinfo && !Open() ) return nullptr;
     if( m_cinfo->progressive_mode ) return DecodeSdrFull();
+
+    if( !m_cmyk && m_td && m_td->NumWorkers() >= 2 && m_cinfo->restart_interval != 0 &&
+        HasJpegColorspaceExtensions() )
+    {
+#ifdef JCS_EXTENSIONS
+        m_cinfo->out_color_space = JCS_EXT_RGBX;
+#endif
+        auto bands = JpgBandDecoder::Create( m_cinfo, MappedData(), m_buf->size(), m_td, 0, false, true );
+        if( bands )
+        {
+            auto bmp = std::make_unique<Bitmap>( m_cinfo->image_width, m_cinfo->image_height, m_orientation );
+            if( !bands->DecodeAll( bmp->Data() ) )
+            {
+                mclog( LogLevel::Error, "JPEG: parallel decode failed" );
+                return nullptr;
+            }
+            bands.reset();
+            ApplySdrTransform( bmp.get() );
+            return bmp;
+        }
+    }
+
+    // Without ICC/cmyk conversion or restart markers there is no transform
+    // pipeline and no parallel band decoder, so decoding into the output
+    // bitmap directly avoids a full-frame staging copy.
+    if( !m_iccData && !m_cmyk && m_cinfo->restart_interval == 0 ) return DecodeSdrFull();
+
     BitmapAccumSink sink;
     if( !LoadChunks( sink ) ) return nullptr;
     return sink.TakeBitmap();
@@ -1874,14 +1937,14 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     cmsHPROFILE volatile profileOut = nullptr;
     const uint32_t iw = m_cinfo->image_width, ih = m_cinfo->image_height;
     const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( ih, (uint32_t)( 1024 * 1024 / std::max( (size_t)iw * 4, (size_t)1 ) ) ) );
-    std::vector<uint8_t> chunkBufs[2];
+    std::unique_ptr<uint8_t[]> chunkBufs[2];
     std::vector<JSAMPROW> rowPtrs;
     std::unique_ptr<uint8_t[]> rowBuf;
     std::unique_ptr<JpgBandDecoder> bands;
     try
     {
-        chunkBufs[0].resize( (size_t)iw * 4 * chunkRows );
-        chunkBufs[1].resize( (size_t)iw * 4 * chunkRows );
+        chunkBufs[0].reset( new uint8_t[(size_t)iw * 4 * chunkRows] );
+        chunkBufs[1].reset( new uint8_t[(size_t)iw * 4 * chunkRows] );
         rowPtrs.resize( chunkRows );
         if( !( m_cmyk || extensions ) ) rowBuf.reset( new uint8_t[(size_t)iw * 4 + 1] );
     }
@@ -1959,7 +2022,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
             auto flushPending = [&] {
                 if( pendingSlot < 0 ) return;
                 m_td->Sync();
-                uint8_t* buf = chunkBufs[pendingSlot].data();
+                uint8_t* buf = chunkBufs[pendingSlot].get();
                 if( m_cmyk )
                 {
                     for( uint32_t i = 3; i < (size_t)width * pendingRows * 4; i += 4 ) buf[i] = 0xFF;
@@ -1969,7 +2032,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
             };
 
             auto processChunk = [&]( uint32_t n, int curSlot ) {
-                uint8_t* buf = chunkBufs[curSlot].data();
+                uint8_t* buf = chunkBufs[curSlot].get();
                 if( pipeline )
                 {
                     fast->QueueU8( m_td, buf, PixelCount( width, n ) );
@@ -1989,63 +2052,98 @@ bool JpgLoader::LoadChunks( RowSink& sink )
             };
 
             uint32_t row = 0;
-            while( row < height )
+            if( bands )
             {
-                const uint32_t want = std::min( chunkRows, height - row );
-                uint8_t* buf = chunkBufs[slot].data();
-                uint32_t n = 0;
-                if( bands )
+                struct PendingSlice
                 {
-                    n = bands->ReadRows( buf, want );
-                }
-                else if( m_cmyk || extensions )
+                    uint8_t* data;
+                    uint32_t rows;
+                };
+                std::vector<PendingSlice> pending;
+                if( pipeline ) pending.reserve( std::max<uint32_t>( bands->Slots(), 1 ) );
+                auto flushSlices = [&] {
+                    if( pending.empty() ) return;
+                    if( pipeline ) m_td->Sync();
+                    for( const auto& s : pending ) sink.Push( s.data, s.rows );
+                    pending.clear();
+                };
+                while( row < height )
                 {
-                    for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = buf + (size_t)i * width * 4;
-                    while( n < want )
+                    if( bands->NeedsWave() ) flushSlices();
+                    uint8_t* buf = nullptr;
+                    uint32_t n = 0;
+                    if( !bands->ReadRowsView( buf, n, std::min( chunkRows, height - row ) ) ) break;
+                    if( pipeline )
                     {
-                        const JDIMENSION got = jpeg_read_scanlines( m_cinfo, rowPtrs.data() + n, want - n );
-                        if( got == 0 ) break;
-                        n += (uint32_t)got;
+                        fast->QueueU8( m_td, buf, PixelCount( width, n ) );
+                        pending.push_back( { buf, n } );
                     }
-                }
-                else
-                {
-                    uint8_t* ptr = buf;
-                    while( n < want )
+                    else
                     {
-                        auto single = rowBuf.get();
-                        JSAMPROW rp = single;
-                        if( jpeg_read_scanlines( m_cinfo, &rp, 1 ) != 1 ) break;
-                        if( comps == 1 )
-                        {
-                            for( uint32_t x = 0; x < width; x++ )
-                            {
-                                const uint32_t col = uint32_t( single[x] ) * 0x010101u | 0xFF000000u;
-                                memcpy( ptr, &col, 4 );
-                                ptr += 4;
-                            }
-                        }
-                        else
-                        {
-                            for( uint32_t x = 0; x < width; x++ )
-                            {
-                                uint32_t col;
-                                memcpy( &col, single + x * 3, 4 );
-                                col |= 0xFF000000;
-                                memcpy( ptr, &col, 4 );
-                                ptr += 4;
-                            }
-                        }
-                        n++;
+                        if( fast && !identity ) fast->RunU8( nullptr, buf, PixelCount( width, n ) );
+                        else if( transform ) CmsTransform( m_td, transform, buf, buf, PixelCount( width, n ) );
+                        sink.Push( buf, n );
                     }
+                    row += n;
                 }
-                if( n == 0 ) break;
-                row += n;
-                flushPending();
-                processChunk( n, slot );
-                slot ^= 1;
+                flushSlices();
             }
-            flushPending();
+            else
+            {
+                while( row < height )
+                {
+                    const uint32_t want = std::min( chunkRows, height - row );
+                    uint8_t* buf = chunkBufs[slot].get();
+                    uint32_t n = 0;
+                    if( m_cmyk || extensions )
+                    {
+                        for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = buf + (size_t)i * width * 4;
+                        while( n < want )
+                        {
+                            const JDIMENSION got = jpeg_read_scanlines( m_cinfo, rowPtrs.data() + n, want - n );
+                            if( got == 0 ) break;
+                            n += (uint32_t)got;
+                        }
+                    }
+                    else
+                    {
+                        uint8_t* ptr = buf;
+                        while( n < want )
+                        {
+                            auto single = rowBuf.get();
+                            JSAMPROW rp = single;
+                            if( jpeg_read_scanlines( m_cinfo, &rp, 1 ) != 1 ) break;
+                            if( comps == 1 )
+                            {
+                                for( uint32_t x = 0; x < width; x++ )
+                                {
+                                    const uint32_t col = uint32_t( single[x] ) * 0x010101u | 0xFF000000u;
+                                    memcpy( ptr, &col, 4 );
+                                    ptr += 4;
+                                }
+                            }
+                            else
+                            {
+                                for( uint32_t x = 0; x < width; x++ )
+                                {
+                                    uint32_t col;
+                                    memcpy( &col, single + x * 3, 4 );
+                                    col |= 0xFF000000;
+                                    memcpy( ptr, &col, 4 );
+                                    ptr += 4;
+                                }
+                            }
+                            n++;
+                        }
+                    }
+                    if( n == 0 ) break;
+                    row += n;
+                    flushPending();
+                    processChunk( n, slot );
+                    slot ^= 1;
+                }
+                flushPending();
+            }
 
             bool decoded = true;
             if( bands )
@@ -2679,7 +2777,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     const bool fusedGain = !m_cmyk && gainPlane && !altIcc;
     const bool pipeline = m_td && ( directHalf || fusedGain );
 
-    std::vector<uint8_t> chunkBufs[2];
+    std::unique_ptr<uint8_t[]> chunkBufs[2];
     std::vector<JSAMPROW> rowPtrs;
     std::unique_ptr<uint8_t[]> rowBuf;
     std::unique_ptr<float[]> floatChunk;
@@ -2687,8 +2785,8 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     std::unique_ptr<JpgBandDecoder> bands;
     try
     {
-        chunkBufs[0].resize( (size_t)width * 4 * chunkRows );
-        if( pipeline ) chunkBufs[1].resize( (size_t)width * 4 * chunkRows );
+        chunkBufs[0].reset( new uint8_t[(size_t)width * 4 * chunkRows] );
+        if( pipeline ) chunkBufs[1].reset( new uint8_t[(size_t)width * 4 * chunkRows] );
         rowPtrs.resize( chunkRows );
         if( !directHalf && !fusedGain ) floatChunk.reset( PixelAlloc<float>( width, chunkRows, 4 ) );
         if( !direct ) rowBuf.reset( new uint8_t[(size_t)width * 4 + 1] );
@@ -2794,10 +2892,18 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         while( row < height )
         {
             const uint32_t want = std::min( chunkRows, height - row );
-            uint8_t* buf = chunkBufs[slot].data();
-            const uint32_t n = bands ? bands->ReadRows( buf, want ) :
-                ReadJpegRows( m_cinfo, buf, rowPtrs.data(), rowBuf.get(), width, want, direct, comps );
-            if( n == 0 ) break;
+            uint8_t* buf = nullptr;
+            uint32_t n = 0;
+            if( bands )
+            {
+                if( !bands->ReadRowsView( buf, n, want ) ) break;
+            }
+            else
+            {
+                buf = chunkBufs[slot].get();
+                n = ReadJpegRows( m_cinfo, buf, rowPtrs.data(), rowBuf.get(), width, want, direct, comps );
+                if( n == 0 ) break;
+            }
             if( pipeline && !syncPending() ) return failTransform();
 
             const size_t px = size_t( width ) * n;

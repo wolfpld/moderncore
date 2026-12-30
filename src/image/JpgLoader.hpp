@@ -47,6 +47,7 @@ private:
     [[nodiscard]] bool ProbeGainMap( uint32_t& gmW, uint32_t& gmH );
     [[nodiscard]] std::unique_ptr<Bitmap> LoadNoColorspace();
     [[nodiscard]] std::unique_ptr<Bitmap> DecodeSdrFull();
+    void ApplySdrTransform( Bitmap* bmp );
     [[nodiscard]] bool PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray, bool allowAsync,
                                        std::unique_ptr<half_float::half[], decltype(&free)>& plane,
                                        std::unique_ptr<GainMapDecode>& async );

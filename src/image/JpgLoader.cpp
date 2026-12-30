@@ -265,7 +265,7 @@ void ConvertToHalf( TaskDispatch* td, const float* src, half_float::half* dst, s
 struct JpgBandDecoder
 {
     static std::unique_ptr<JpgBandDecoder> Create( jpeg_decompress_struct* cinfo, const uint8_t* data, size_t size,
-                                                   TaskDispatch* td, size_t queue ) try
+                                                   TaskDispatch* td, size_t queue, bool gainMap = false ) try
     {
         if( !cinfo || !data || size < 4 || !td || td->NumWorkers() < 2 ) return nullptr;
         if( cinfo->progressive_mode || cinfo->arith_code || cinfo->data_precision != 8 ) return nullptr;
@@ -273,16 +273,34 @@ struct JpgBandDecoder
         if( uint64_t( cinfo->image_width ) * cinfo->image_height < 128 * 1024 ) return nullptr;
 
         const int comps = cinfo->num_components;
+        J_COLOR_SPACE outSpace;
+        int bpp;
+        if( gainMap && comps == 1 && cinfo->jpeg_color_space == JCS_GRAYSCALE )
+        {
+            outSpace = JCS_GRAYSCALE;
+            bpp = 1;
+        }
+        else
+        {
 #ifdef JCS_EXTENSIONS
-        static const bool extensions = HasJpegColorspaceExtensions();
-        if( !extensions ) return nullptr;
-        if( comps != 3 || cinfo->jpeg_color_space != JCS_YCbCr ) return nullptr;
-        if( cinfo->out_color_space != JCS_EXT_RGBX ) return nullptr;
-        const J_COLOR_SPACE outSpace = JCS_EXT_RGBX;
-        const int bpp = 4;
+            static const bool extensions = HasJpegColorspaceExtensions();
+            if( !extensions ) return nullptr;
+            if( comps != 3 || cinfo->jpeg_color_space != JCS_YCbCr ) return nullptr;
+            if( gainMap )
+            {
+                outSpace = JCS_EXT_RGB;
+                bpp = 3;
+            }
+            else
+            {
+                if( cinfo->out_color_space != JCS_EXT_RGBX ) return nullptr;
+                outSpace = JCS_EXT_RGBX;
+                bpp = 4;
+            }
 #else
-        return nullptr;
+            return nullptr;
 #endif
+        }
 
         if( data[0] != 0xFF || data[1] != 0xD8 ) return nullptr;
 
@@ -431,7 +449,15 @@ struct JpgBandDecoder
             if( rstStarts[i] <= intervalStart ) return nullptr;
             intervalStart = rsts[i] + 2;
         }
-        if( eoiMarkerStart <= intervalStart ) return nullptr;
+        if( rsts.size() == totalIntervals )
+        {
+            if( eoiMarkerStart != intervalStart ) return nullptr;
+            scanEnd = rsts.back();
+        }
+        else if( eoiMarkerStart <= intervalStart )
+        {
+            return nullptr;
+        }
 
         // Choose a band size that balances restart-interval granularity,
         // halo overhead, setup cost and slot memory. A wave of bands is decoded
@@ -463,8 +489,8 @@ struct JpgBandDecoder
                                                                             prefixEnd, scanEnd, w, h, dri, mcuRowH, intervalRows,
                                                                             vmax, totalIntervals, bestG, bestBands,
                                                                             std::move( rsts ), td, queue, outSpace, bpp ) );
-        mclog( LogLevel::Debug, "JPEG: parallel band decode enabled: %u bands, %u rows per band",
-               bestBands, bestG * intervalRows * mcuRowH );
+        mclog( LogLevel::Debug, "JPEG: parallel band decode enabled: %u bands, %u rows per band%s",
+               bestBands, bestG * intervalRows * mcuRowH, gainMap ? ", gain map" : "" );
         return decoder;
     }
     catch( const std::bad_alloc& )
@@ -2272,6 +2298,93 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
 
         if( allowAsync && gmW == bw && gmH == bh )
         {
+            std::unique_ptr<JpgBandDecoder> gmBands;
+            if( m_td )
+            {
+                gmBands = JpgBandDecoder::Create( gcinfo.get(), mapped + (size_t)m_gainMapOffset,
+                                                  m_buf->size() - (size_t)m_gainMapOffset, m_td, 1, true );
+            }
+            if( gmBands )
+            {
+                jpeg_destroy_decompress( gcinfo.get() );
+                gcinfo.reset();
+                auto state = std::make_unique<GainMapDecode>();
+                const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( gmH, 65536u / std::max<uint32_t>( gmW, 1 ) ) );
+                auto rowHolder = std::make_unique<uint8_t[]>( (size_t)gmW * ( gray ? 1u : 3u ) * chunkRows );
+                auto* planeRaw = rawPlane;
+                rawPlane = nullptr;
+                auto* rowRaw = rowHolder.release();
+                auto* statePtr = state.get();
+                try
+                {
+                    state->thread = std::thread( [bands = std::move( gmBands ), rowRaw, planeRaw, width = gmW, height = gmH,
+                                                   chunkRows, gray, ch, statePtr]() mutable {
+                        std::unique_ptr<uint8_t[]> rowOwner( rowRaw );
+                        uint8_t* row = rowOwner.get();
+                        try
+                        {
+                            half_float::half luts[3][256];
+                            BuildGainMapLut( ch[0], luts[0] );
+                            if( !gray )
+                            {
+                                BuildGainMapLut( ch[1], luts[1] );
+                                BuildGainMapLut( ch[2], luts[2] );
+                            }
+                            uint32_t y = 0;
+                            uint32_t notified = 0;
+                            bool ok = true;
+                            while( y < height )
+                            {
+                                const uint32_t want = std::min( chunkRows, height - y );
+                                const uint32_t n = bands->ReadRows( row, want );
+                                if( n == 0 )
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                for( uint32_t r = 0; r < n; r++ )
+                                {
+                                    const uint8_t* src = row + (size_t)r * width * ( gray ? 1u : 3u );
+                                    if( gray ) ConvertGainMapGrayRow( src, planeRaw + (size_t)( y + r ) * width, width, luts[0] );
+                                    else ConvertGainMapRgbRow( src, planeRaw + (size_t)( y + r ) * width * 4, width, luts );
+                                }
+                                y += n;
+                                if( y - notified >= 64 || y == height || n < want )
+                                {
+                                    notified = y;
+                                    std::lock_guard lock( statePtr->mutex );
+                                    statePtr->readyRows = y;
+                                    if( n < want ) statePtr->failed = true;
+                                    statePtr->cv.notify_all();
+                                }
+                            }
+                            if( !bands->Finish() ) ok = false;
+                            std::lock_guard lock( statePtr->mutex );
+                            statePtr->readyRows = height;
+                            if( !ok ) statePtr->failed = true;
+                            statePtr->cv.notify_all();
+                        }
+                        catch( const std::bad_alloc& )
+                        {
+                            std::lock_guard lock( statePtr->mutex );
+                            statePtr->failed = true;
+                            statePtr->readyRows = height;
+                            statePtr->cv.notify_all();
+                        }
+                    } );
+                }
+                catch( ... )
+                {
+                    gmBands.reset();
+                    delete[] rowRaw;
+                    delete[] planeRaw;
+                    throw;
+                }
+                planeOut.reset( planeRaw );
+                async = std::move( state );
+                return true;
+            }
+
             auto state = std::make_unique<GainMapDecode>();
             auto rowHolder = std::make_unique<uint8_t[]>( gray ? (size_t)gmW : (size_t)gmW * 3 );
             auto* cinfoRaw = gcinfo.release();

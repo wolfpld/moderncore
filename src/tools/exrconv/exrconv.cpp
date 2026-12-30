@@ -31,7 +31,7 @@ int main( int argc, char** argv )
     }
 
     const auto workerThreads = std::max( 1u, std::thread::hardware_concurrency() - 1 );
-    TaskDispatch td( workerThreads, "Worker" );
+    TaskDispatch td( workerThreads, "Worker", 2 );
 
     const auto inFileStr = ExpandHome( argv[1] );
     const auto inFile = inFileStr.c_str();

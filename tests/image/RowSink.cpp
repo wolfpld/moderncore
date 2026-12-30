@@ -297,7 +297,8 @@ void CorruptEntropyBetweenRestartMarkers( std::vector<uint8_t>& bytes, size_t sc
     return icc;
 }
 
-void WriteJpegGray( const char* path, const std::vector<uint8_t>& gray, uint32_t w, uint32_t h )
+void WriteJpegGray( const char* path, const std::vector<uint8_t>& gray, uint32_t w, uint32_t h, uint32_t restartRows = 0,
+                    uint32_t lumaSamp = 0 )
 {
     auto* f = fopen( path, "wb" );
     REQUIRE( f );
@@ -312,6 +313,12 @@ void WriteJpegGray( const char* path, const std::vector<uint8_t>& gray, uint32_t
     cmi.in_color_space = JCS_GRAYSCALE;
     jpeg_set_defaults( &cmi );
     jpeg_set_quality( &cmi, 95, TRUE );
+    if( restartRows ) cmi.restart_in_rows = restartRows;
+    if( lumaSamp )
+    {
+        cmi.comp_info[0].h_samp_factor = lumaSamp >> 4;
+        cmi.comp_info[0].v_samp_factor = lumaSamp & 15;
+    }
     jpeg_start_compress( &cmi, TRUE );
     while( cmi.next_scanline < h )
     {
@@ -321,6 +328,42 @@ void WriteJpegGray( const char* path, const std::vector<uint8_t>& gray, uint32_t
     jpeg_finish_compress( &cmi );
     jpeg_destroy_compress( &cmi );
     fclose( f );
+}
+
+void PatchSofSampling( std::vector<uint8_t>& bytes, uint32_t lumaSamp )
+{
+    size_t pos = 2;
+    while( pos + 1 < bytes.size() )
+    {
+        if( bytes[pos] != 0xFF )
+        {
+            pos++;
+            continue;
+        }
+        size_t q = pos;
+        while( q < bytes.size() && bytes[q] == 0xFF ) q++;
+        if( q >= bytes.size() ) break;
+        const unsigned marker = bytes[q];
+        if( marker == 0xD8 || marker == 0x01 || ( marker >= 0xD0 && marker <= 0xD7 ) )
+        {
+            pos = q + 1;
+            continue;
+        }
+        if( marker == 0xD9 ) break;
+        if( q + 2 >= bytes.size() ) break;
+        const size_t len = ( size_t( bytes[q + 1] ) << 8 ) | bytes[q + 2];
+        if( len < 2 ) break;
+        if( marker == 0xC0 || marker == 0xC1 )
+        {
+            REQUIRE( q + 11 < bytes.size() );
+            bytes[q + 10] = (uint8_t)lumaSamp;
+            return;
+        }
+        const size_t next = q + 1 + len;
+        if( next > bytes.size() ) break;
+        pos = next;
+    }
+    REQUIRE( false );
 }
 
 [[nodiscard]] std::vector<uint8_t> ReadFileBytes( const char* path )
@@ -433,15 +476,17 @@ void AppendJpegMarker( std::vector<uint8_t>& out, uint8_t marker, const std::vec
 
 void WriteIsoGainMapJpeg( const char* path, const std::vector<uint8_t>& baseRgb, uint32_t bw, uint32_t bh, bool subsample,
                           const std::vector<uint8_t>& gain, uint32_t gmW, uint32_t gmH, int gmChannels,
-                          bool alternate, const std::vector<uint8_t>* gainIcc )
+                          bool alternate, const std::vector<uint8_t>* gainIcc, uint32_t restartRows = 0,
+                          uint32_t gainLumaSamp = 0 )
 {
     const std::string baseFile = std::string( path ) + ".base";
     const std::string gainFile = std::string( path ) + ".gm";
-    WriteJpeg( baseFile.c_str(), baseRgb, bw, bh, subsample );
-    if( gmChannels == 1 ) WriteJpegGray( gainFile.c_str(), gain, gmW, gmH );
-    else WriteJpeg( gainFile.c_str(), gain, gmW, gmH, false, false, gainIcc );
+    WriteJpeg( baseFile.c_str(), baseRgb, bw, bh, subsample, false, nullptr, restartRows );
+    if( gmChannels == 1 ) WriteJpegGray( gainFile.c_str(), gain, gmW, gmH, restartRows, gainLumaSamp );
+    else WriteJpeg( gainFile.c_str(), gain, gmW, gmH, false, false, gainIcc, restartRows );
     const auto baseBytes = ReadFileBytes( baseFile.c_str() );
-    const auto gainBytes = ReadFileBytes( gainFile.c_str() );
+    auto gainBytes = ReadFileBytes( gainFile.c_str() );
+    if( gmChannels == 1 && gainLumaSamp ) PatchSofSampling( gainBytes, gainLumaSamp );
     const auto isoPayload = IsoGainMapPayload( gmChannels, alternate );
     std::vector<uint8_t> isoMarker;
     AppendJpegMarker( isoMarker, 0xE2, isoPayload );
@@ -1209,6 +1254,160 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
         REQUIRE( full );
         CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(), (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
     }
+    SECTION( "ISO gain-map restart-marker chunks equal sequential decode" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        std::vector<uint8_t> gray( (size_t)w * h );
+        for( uint32_t y = 0; y < h; y++ )
+        {
+            for( uint32_t x = 0; x < w; x++ ) gray[(size_t)y * w + x] = (uint8_t)( ( x * 7 + y * 13 + ( x ^ y ) ) & 0xFF );
+        }
+        std::vector<uint8_t> rgbGm( (size_t)w * h * 3 );
+        for( uint32_t y = 0; y < h; y++ )
+        {
+            for( uint32_t x = 0; x < w; x++ )
+            {
+                for( int c = 0; c < 3; c++ ) rgbGm[((size_t)y * w + x) * 3 + c] = (uint8_t)( ( x * 9 + y * 17 + c * 61 ) & 0xFF );
+            }
+        }
+        const auto icc = SaveSrgbProfile();
+        const auto grayPath = tmp.filePath( "rm_gm_gray.jpg" );
+        const auto rgbPath = tmp.filePath( "rm_gm_rgb.jpg" );
+        const auto rgbAsyncPath = tmp.filePath( "rm_gm_rgb_async.jpg" );
+        WriteIsoGainMapJpeg( grayPath.c_str(), rgb, w, h, true, gray, w, h, 1, false, nullptr, 1 );
+        WriteIsoGainMapJpeg( rgbPath.c_str(), rgb, w, h, true, rgbGm, w, h, 3, true, &icc, 1 );
+        WriteIsoGainMapJpeg( rgbAsyncPath.c_str(), rgb, w, h, true, rgbGm, w, h, 3, false, &icc, 1 );
+        TaskDispatch td( 3, "tjbandgm", 2 );
+        td.WaitInit();
+        for( int kind = 0; kind < 3; kind++ )
+        {
+            const char* path = kind == 0 ? grayPath.c_str() : kind == 1 ? rgbPath.c_str() : rgbAsyncPath.c_str();
+            auto loader = GetImageLoader( path, ToneMap::Operator::PbrNeutral, &td );
+            REQUIRE( loader );
+            REQUIRE( loader->IsHdr() );
+            RecordingSink sink( true );
+            std::string output;
+            {
+                LogLevelScope logScope( LogLevel::Debug );
+                OutputCapture capture;
+                REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+                output = stripAnsi( capture.getOutput() );
+            }
+            if( HasJpegColorspaceExtensions() )
+            {
+                CHECK( output.find( "JPEG: parallel band decode enabled" ) != std::string::npos );
+                if( kind != 1 )
+                {
+                    CHECK( output.find( "rows per band, gain map" ) != std::string::npos );
+                }
+            }
+            CHECK( Sum( sink.m_counts ) == h );
+            auto refLoader = GetImageLoader( path, ToneMap::Operator::PbrNeutral, nullptr );
+            REQUIRE( refLoader );
+            auto full = refLoader->LoadHdr( Colorspace::BT2020 );
+            REQUIRE( full );
+            CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(), (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
+        }
+    }
+    SECTION( "ISO gain-map trailing restart marker enables parallel decode" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        std::vector<uint8_t> gray( (size_t)w * h );
+        for( uint32_t y = 0; y < h; y++ )
+        {
+            for( uint32_t x = 0; x < w; x++ ) gray[(size_t)y * w + x] = (uint8_t)( ( x * 7 + y * 13 + ( x ^ y ) ) & 0xFF );
+        }
+        const auto path = tmp.filePath( "rm_gm_trailing.jpg" );
+        WriteIsoGainMapJpeg( path.c_str(), rgb, w, h, true, gray, w, h, 1, false, nullptr, 1 );
+        auto bytes = ReadFileBytes( path.c_str() );
+        size_t gainStart = 0;
+        for( size_t i = bytes.size(); i >= 2; i-- )
+        {
+            if( bytes[i - 2] == 0xFF && bytes[i - 1] == 0xD8 )
+            {
+                gainStart = i - 2;
+                break;
+            }
+        }
+        REQUIRE( gainStart != 0 );
+        const size_t gainScanStart = FindScanStart( bytes, gainStart );
+        REQUIRE( bytes.size() >= 2 );
+        REQUIRE( bytes[bytes.size() - 2] == 0xFF );
+        REQUIRE( bytes[bytes.size() - 1] == 0xD9 );
+        size_t rstCount = 0;
+        for( size_t i = gainScanStart; i + 1 < bytes.size() - 2; i++ )
+        {
+            if( bytes[i] == 0xFF && bytes[i + 1] >= 0xD0 && bytes[i + 1] <= 0xD7 ) rstCount++;
+        }
+        const uint8_t trailing[2] = { 0xFF, (uint8_t)( 0xD0 + ( rstCount & 7 ) ) };
+        bytes.insert( bytes.end() - 2, trailing, trailing + 2 );
+        const auto trailingPath = tmp.filePath( "rm_gm_trailing.jpg" );
+        WriteFileBytes( trailingPath.c_str(), bytes );
+
+        TaskDispatch td( 3, "tjbandgmtrailing", 2 );
+        td.WaitInit();
+        auto loader = GetImageLoader( trailingPath.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        REQUIRE( loader->IsHdr() );
+        RecordingSink sink( true );
+        std::string output;
+        {
+            LogLevelScope logScope( LogLevel::Debug );
+            OutputCapture capture;
+            REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+            output = stripAnsi( capture.getOutput() );
+        }
+        CHECK( output.find( "JPEG: parallel band decode enabled" ) != std::string::npos );
+        CHECK( output.find( "rows per band, gain map" ) != std::string::npos );
+        CHECK( Sum( sink.m_counts ) == h );
+        auto refLoader = GetImageLoader( trailingPath.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+        REQUIRE( refLoader );
+        auto full = refLoader->LoadHdr( Colorspace::BT2020 );
+        REQUIRE( full );
+        CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(), (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
+    }
+    SECTION( "ISO gain-map grayscale non-unit sampling uses sequential fallback" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        std::vector<uint8_t> gray( (size_t)w * h );
+        for( uint32_t y = 0; y < h; y++ )
+        {
+            for( uint32_t x = 0; x < w; x++ ) gray[(size_t)y * w + x] = (uint8_t)( ( x * 7 + y * 13 + ( x ^ y ) ) & 0xFF );
+        }
+        const auto path = tmp.filePath( "rm_gm_gray_nonunit.jpg" );
+        WriteIsoGainMapJpeg( path.c_str(), rgb, w, h, true, gray, w, h, 1, false, nullptr, 1, 0x21 );
+
+        TaskDispatch td( 3, "tjgray", 2 );
+        td.WaitInit();
+        auto loader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        REQUIRE( loader->IsHdr() );
+        RecordingSink sink( true );
+        std::string output;
+        {
+            LogLevelScope logScope( LogLevel::Debug );
+            OutputCapture capture;
+            REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+            output = stripAnsi( capture.getOutput() );
+        }
+        CHECK( output.find( "rows per band, gain map" ) == std::string::npos );
+
+        auto refLoader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+        REQUIRE( refLoader );
+        auto full = refLoader->LoadHdr( Colorspace::BT2020 );
+        REQUIRE( full );
+        CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(),
+                                                     (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
+    }
 
     SECTION( "Empty final restart interval uses safe sequential fallback" )
     {
@@ -1343,6 +1542,53 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
         CHECK( sink.m_aborts == 1 );
     }
     }
+    SECTION( "Truncated-entropy gain-map JPEG aborts parallel decode" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        std::vector<uint8_t> gray( (size_t)w * h );
+        for( uint32_t y = 0; y < h; y++ )
+        {
+            for( uint32_t x = 0; x < w; x++ ) gray[(size_t)y * w + x] = (uint8_t)( ( x * 7 + y * 13 + ( x ^ y ) ) & 0xFF );
+        }
+        const auto path = tmp.filePath( "rm_gm_extra.jpg" );
+        const auto badPath = tmp.filePath( "rm_gm_extra_bad.jpg" );
+        WriteIsoGainMapJpeg( path.c_str(), rgb, w, h, true, gray, w, h, 1, false, nullptr, 1 );
+        auto bytes = ReadFileBytes( path.c_str() );
+
+        size_t gainStart = 0;
+        for( size_t i = bytes.size(); i >= 2; i-- )
+        {
+            if( bytes[i - 2] == 0xFF && bytes[i - 1] == 0xD8 )
+            {
+                gainStart = i - 2;
+                break;
+            }
+        }
+        REQUIRE( gainStart != 0 );
+        const size_t gainScanStart = FindScanStart( bytes, gainStart );
+        CorruptEntropyBetweenRestartMarkers( bytes, gainScanStart );
+        WriteFileBytes( badPath.c_str(), bytes );
+
+        TaskDispatch td( 3, "tjbandgmfail", 2 );
+        td.WaitInit();
+        auto loader = GetImageLoader( badPath.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        REQUIRE( loader->IsHdr() );
+        RecordingSink sink( true );
+        std::string output;
+        {
+            LogLevelScope logScope( LogLevel::Debug );
+            OutputCapture capture;
+            CHECK_FALSE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+            output = stripAnsi( capture.getOutput() );
+        }
+        CHECK( output.find( "JPEG: parallel band decode enabled" ) != std::string::npos );
+        CHECK( output.find( "rows per band, gain map" ) != std::string::npos );
+        CHECK( sink.m_aborts == 1 );
+    }
     SECTION( "JPEG ICC chunks and progressive decode keep opaque alpha" )
     {
         const uint32_t w = 512, h = 600;
@@ -1461,7 +1707,7 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
         const auto rgbPath = tmp.filePath( "gm_rgbal.jpg" );
         WriteIsoGainMapJpeg( grayPath.c_str(), rgb, bw, bh, true, gray, gmW, gmH, 1, false, nullptr );
         WriteIsoGainMapJpeg( rgbPath.c_str(), rgb, bw, bh, true, rgbGm, gmW, gmH, 3, true, &icc );
-        TaskDispatch td( 3, "tjgm" );
+        TaskDispatch td( 3, "tjgm", 2 );
         for( int kind = 0; kind < 2; kind++ )
         {
             const char* path = kind == 0 ? grayPath.c_str() : rgbPath.c_str();

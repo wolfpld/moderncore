@@ -91,24 +91,99 @@ struct JpgErrorMgr
     jmp_buf setjmp_buffer;
 };
 
-struct GainMapDecode
+// Decodes gain-map rows into a bounded ring of reusable chunks. The producer
+// thread fills slots as the consumer releases them, so the full-resolution gain
+// plane never has to be materialized in memory.
+struct GainMapStream
 {
-    GainMapDecode() = default;
-    ~GainMapDecode()
+    struct Chunk
     {
-        if( thread.joinable() ) thread.join();
+        HalfPlane data{ nullptr, free };
+        uint32_t row = 0;
+        uint32_t rows = 0;
+        bool ready = false;
+    };
+
+    GainMapStream( uint32_t width, uint32_t height, uint32_t rowsPerChunk, bool gray, size_t slots )
+        : m_height( height )
+        , m_rowsPerChunk( rowsPerChunk )
+        , m_chunks( slots )
+    {
+        const size_t channels = gray ? 1 : 4;
+        for( auto& chunk : m_chunks )
+        {
+            chunk.data.reset( PixelAllocUninitialized<half_float::half>( width, rowsPerChunk, channels ) );
+        }
     }
 
-    void WaitRows( uint32_t rows )
+    ~GainMapStream()
     {
-        std::unique_lock lock( mutex );
-        cv.wait( lock, [this, rows] { return readyRows >= rows || failed; } );
+        Abort();
+        Join();
+    }
+
+    [[nodiscard]] Chunk* ProduceSlot( uint32_t chunkIndex )
+    {
+        std::unique_lock lock( m_mutex );
+        auto& chunk = m_chunks[chunkIndex % m_chunks.size()];
+        m_cv.wait( lock, [&chunk, this] { return m_aborted || !chunk.ready; } );
+        if( m_aborted ) return nullptr;
+        return &chunk;
+    }
+
+    void PublishSlot( Chunk& chunk, uint32_t row, uint32_t rows )
+    {
+        std::lock_guard lock( m_mutex );
+        chunk.row = row;
+        chunk.rows = rows;
+        chunk.ready = true;
+        m_cv.notify_all();
+    }
+
+    [[nodiscard]] bool Acquire( uint32_t row, half_float::half*& data, uint32_t& rows )
+    {
+        std::unique_lock lock( m_mutex );
+        if( row >= m_height ) return false;
+        auto& chunk = m_chunks[( row / m_rowsPerChunk ) % m_chunks.size()];
+        m_cv.wait( lock, [&chunk, row, this] { return m_aborted || m_failed || ( chunk.ready && chunk.row == row ); } );
+        if( m_aborted || m_failed || !chunk.ready || chunk.row != row ) return false;
+        data = chunk.data.get();
+        rows = chunk.rows;
+        return true;
+    }
+
+    void Release( uint32_t row )
+    {
+        std::lock_guard lock( m_mutex );
+        auto& chunk = m_chunks[( row / m_rowsPerChunk ) % m_chunks.size()];
+        chunk.ready = false;
+        m_cv.notify_all();
+    }
+
+    void Fail()
+    {
+        std::lock_guard lock( m_mutex );
+        m_failed = true;
+        m_cv.notify_all();
+    }
+
+    void Abort()
+    {
+        std::lock_guard lock( m_mutex );
+        m_aborted = true;
+        m_cv.notify_all();
+    }
+
+    [[nodiscard]] bool Aborted()
+    {
+        std::lock_guard lock( m_mutex );
+        return m_aborted;
     }
 
     [[nodiscard]] bool Failed()
     {
-        std::lock_guard lock( mutex );
-        return failed;
+        std::lock_guard lock( m_mutex );
+        return m_failed;
     }
 
     void Join()
@@ -116,10 +191,13 @@ struct GainMapDecode
         if( thread.joinable() ) thread.join();
     }
 
-    std::mutex mutex;
-    std::condition_variable cv;
-    uint32_t readyRows = 0;
-    bool failed = false;
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::vector<Chunk> m_chunks;
+    uint32_t m_height;
+    uint32_t m_rowsPerChunk;
+    bool m_failed = false;
+    bool m_aborted = false;
     std::thread thread;
 };
 
@@ -2346,9 +2424,12 @@ bool JpgLoader::ProbeGainMap( uint32_t& gmW, uint32_t& gmH )
 }
 
 bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray, bool allowAsync,
-                                HalfPlane& planeOut, std::unique_ptr<GainMapDecode>& async )
+                                bool deferResize, HalfPlane& planeOut, std::unique_ptr<GainMapStream>& stream,
+                                uint32_t& srcW, uint32_t& srcH )
 {
     gray = false;
+    srcW = 0;
+    srcH = 0;
     const uint8_t* mapped = MappedData();
 
     auto gcinfo = std::make_unique<jpeg_decompress_struct>();
@@ -2391,13 +2472,21 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
         return false;
     }
     gray = gmChannels == 1;
+    srcW = gmW;
+    srcH = gmH;
 
     try
     {
-        rawPlane = PixelAllocUninitialized<half_float::half>( gmW, gmH, gray ? 1 : 4 );
-
         if( allowAsync && gmW == bw && gmH == bh )
         {
+            const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( gmH, 256 * 1024u / std::max<uint32_t>( gmW, 1 ) ) );
+            const size_t chunkCount = ( gmH + chunkRows - 1 ) / chunkRows;
+            const size_t slots = std::min<size_t>( 3, chunkCount );
+            auto state = std::make_unique<GainMapStream>( gmW, gmH, chunkRows, gray, slots );
+            auto* statePtr = state.get();
+            const uint32_t srcRowBytes = gmW * ( gray ? 1u : 3u );
+            const uint32_t dstStride = gmW * ( gray ? 1u : 4u );
+
             std::unique_ptr<JpgBandDecoder> gmBands;
             if( m_td )
             {
@@ -2408,19 +2497,10 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
             {
                 jpeg_destroy_decompress( gcinfo.get() );
                 gcinfo.reset();
-                auto state = std::make_unique<GainMapDecode>();
-                const uint32_t chunkRows = std::max<uint32_t>( 1, std::min<uint32_t>( gmH, 65536u / std::max<uint32_t>( gmW, 1 ) ) );
-                auto rowHolder = std::make_unique<uint8_t[]>( (size_t)gmW * ( gray ? 1u : 3u ) * chunkRows );
-                auto* planeRaw = rawPlane;
-                rawPlane = nullptr;
-                auto* rowRaw = rowHolder.release();
-                auto* statePtr = state.get();
                 try
                 {
-                    state->thread = std::thread( [bands = std::move( gmBands ), rowRaw, planeRaw, width = gmW, height = gmH,
-                                                   chunkRows, gray, ch, statePtr]() mutable {
-                        std::unique_ptr<uint8_t[]> rowOwner( rowRaw );
-                        uint8_t* row = rowOwner.get();
+                    state->thread = std::thread( [bands = std::move( gmBands ), width = gmW, height = gmH,
+                                                   chunkRows, gray, srcRowBytes, dstStride, ch, statePtr]() mutable {
                         try
                         {
                             half_float::half luts[3][256];
@@ -2431,70 +2511,69 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
                                 BuildGainMapLut( ch[2], luts[2] );
                             }
                             uint32_t y = 0;
-                            uint32_t notified = 0;
+                            uint32_t chunkIndex = 0;
                             bool ok = true;
                             while( y < height )
                             {
-                                const uint32_t want = std::min( chunkRows, height - y );
-                                const uint32_t n = bands->ReadRows( row, want );
-                                if( n == 0 )
+                                auto* slot = statePtr->ProduceSlot( chunkIndex );
+                                if( !slot )
                                 {
                                     ok = false;
                                     break;
                                 }
-                                for( uint32_t r = 0; r < n; r++ )
+                                uint32_t filled = 0;
+                                while( filled < chunkRows && y < height )
                                 {
-                                    const uint8_t* src = row + (size_t)r * width * ( gray ? 1u : 3u );
-                                    if( gray ) ConvertGainMapGrayRow( src, planeRaw + (size_t)( y + r ) * width, width, luts[0] );
-                                    else ConvertGainMapRgbRow( src, planeRaw + (size_t)( y + r ) * width * 4, width, luts );
+                                    uint8_t* src = nullptr;
+                                    uint32_t n = 0;
+                                    if( !bands->ReadRowsView( src, n, std::min( chunkRows - filled, height - y ) ) )
+                                    {
+                                        ok = false;
+                                        break;
+                                    }
+                                    for( uint32_t r = 0; r < n; r++ )
+                                    {
+                                        const uint8_t* rowSrc = src + (size_t)r * srcRowBytes;
+                                        half_float::half* dst = slot->data.get() + (size_t)( filled + r ) * dstStride;
+                                        if( gray ) ConvertGainMapGrayRow( rowSrc, dst, width, luts[0] );
+                                        else ConvertGainMapRgbRow( rowSrc, dst, width, luts );
+                                    }
+                                    filled += n;
+                                    y += n;
                                 }
-                                y += n;
-                                if( y - notified >= 64 || y == height || n < want )
+                                if( !ok || filled == 0 )
                                 {
-                                    notified = y;
-                                    std::lock_guard lock( statePtr->mutex );
-                                    statePtr->readyRows = y;
-                                    if( n < want ) statePtr->failed = true;
-                                    statePtr->cv.notify_all();
+                                    ok = false;
+                                    break;
                                 }
+                                statePtr->PublishSlot( *slot, y - filled, filled );
+                                chunkIndex++;
                             }
-                            if( !bands->Finish() ) ok = false;
-                            std::lock_guard lock( statePtr->mutex );
-                            statePtr->readyRows = height;
-                            if( !ok ) statePtr->failed = true;
-                            statePtr->cv.notify_all();
+                            if( ok && !bands->Finish() ) ok = false;
+                            if( !ok ) statePtr->Fail();
                         }
                         catch( const std::bad_alloc& )
                         {
-                            std::lock_guard lock( statePtr->mutex );
-                            statePtr->failed = true;
-                            statePtr->readyRows = height;
-                            statePtr->cv.notify_all();
+                            statePtr->Fail();
                         }
                     } );
                 }
                 catch( ... )
                 {
                     gmBands.reset();
-                    delete[] rowRaw;
-                    free( planeRaw );
                     throw;
                 }
-                planeOut.reset( planeRaw );
-                async = std::move( state );
+                stream = std::move( state );
                 return true;
             }
 
-            auto state = std::make_unique<GainMapDecode>();
             auto rowHolder = std::make_unique<uint8_t[]>( gray ? (size_t)gmW : (size_t)gmW * 3 );
             auto* cinfoRaw = gcinfo.release();
-            auto* planeRaw = rawPlane;
-            rawPlane = nullptr;
-            auto* rowRaw = rowHolder.release();
-            auto* statePtr = state.get();
+            auto* rowRawPtr = rowHolder.release();
             try
             {
-                state->thread = std::thread( [cinfoRaw, rowRaw, planeRaw, width = gmW, height = gmH, gray, ch, statePtr] {
+                state->thread = std::thread( [cinfoRaw, rowRawPtr, width = gmW, height = gmH, chunkRows, gray,
+                                               srcRowBytes, dstStride, ch, statePtr] {
                     JpgErrorMgr tjerr;
                     cinfoRaw->err = jpeg_std_error( &tjerr.pub );
                     tjerr.pub.error_exit = []( j_common_ptr c ) { longjmp( ((JpgErrorMgr*)c->err)->setjmp_buffer, 1 ); };
@@ -2502,51 +2581,77 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
                     {
                         jpeg_destroy_decompress( cinfoRaw );
                         delete cinfoRaw;
-                        delete[] rowRaw;
-                        std::lock_guard lock( statePtr->mutex );
-                        statePtr->failed = true;
-                        statePtr->cv.notify_all();
+                        delete[] rowRawPtr;
+                        statePtr->Fail();
                         return;
                     }
-                    half_float::half luts[3][256];
-                    BuildGainMapLut( ch[0], luts[0] );
-                    if( !gray )
+                    try
                     {
-                        BuildGainMapLut( ch[1], luts[1] );
-                        BuildGainMapLut( ch[2], luts[2] );
-                    }
-                    for( uint32_t y = 0; y < height; y++ )
-                    {
-                        JSAMPROW rp = rowRaw;
-                        jpeg_read_scanlines( cinfoRaw, &rp, 1 );
-                        if( gray ) ConvertGainMapGrayRow( rowRaw, planeRaw + (size_t)y * width, width, luts[0] );
-                        else ConvertGainMapRgbRow( rowRaw, planeRaw + (size_t)y * width * 4, width, luts );
-                        if( (( y + 1 ) & 63 ) == 0 || y + 1 == height )
+                        half_float::half luts[3][256];
+                        BuildGainMapLut( ch[0], luts[0] );
+                        if( !gray )
                         {
-                            std::lock_guard lock( statePtr->mutex );
-                            statePtr->readyRows = y + 1;
-                            statePtr->cv.notify_all();
+                            BuildGainMapLut( ch[1], luts[1] );
+                            BuildGainMapLut( ch[2], luts[2] );
                         }
+                        uint32_t y = 0;
+                        uint32_t chunkIndex = 0;
+                        bool ok = true;
+                        while( y < height )
+                        {
+                            auto* slot = statePtr->ProduceSlot( chunkIndex );
+                            if( !slot )
+                            {
+                                ok = false;
+                                break;
+                            }
+                            uint32_t filled = 0;
+                            while( filled < chunkRows && y < height )
+                            {
+                                JSAMPROW rp = rowRawPtr;
+                                if( jpeg_read_scanlines( cinfoRaw, &rp, 1 ) != 1 )
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                half_float::half* dst = slot->data.get() + (size_t)filled * dstStride;
+                                if( gray ) ConvertGainMapGrayRow( rowRawPtr, dst, width, luts[0] );
+                                else ConvertGainMapRgbRow( rowRawPtr, dst, width, luts );
+                                filled++;
+                                y++;
+                            }
+                            if( !ok || filled == 0 )
+                            {
+                                ok = false;
+                                break;
+                            }
+                            statePtr->PublishSlot( *slot, y - filled, filled );
+                            chunkIndex++;
+                        }
+                        if( ok ) jpeg_finish_decompress( cinfoRaw );
+                        if( !ok ) statePtr->Fail();
                     }
-                    jpeg_finish_decompress( cinfoRaw );
+                    catch( const std::bad_alloc& )
+                    {
+                        statePtr->Fail();
+                    }
                     jpeg_destroy_decompress( cinfoRaw );
                     delete cinfoRaw;
-                    delete[] rowRaw;
+                    delete[] rowRawPtr;
                 } );
             }
             catch( ... )
             {
                 jpeg_destroy_decompress( cinfoRaw );
                 delete cinfoRaw;
-                delete[] rowRaw;
-                free( planeRaw );
+                delete[] rowRawPtr;
                 throw;
             }
-            planeOut.reset( planeRaw );
-            async = std::move( state );
+            stream = std::move( state );
             return true;
         }
 
+        rawPlane = PixelAllocUninitialized<half_float::half>( gmW, gmH, gray ? 1 : 4 );
         rawRow = new uint8_t[gray ? (size_t)gmW : (size_t)gmW * 3];
         half_float::half luts[3][256];
         BuildGainMapLut( ch[0], luts[0] );
@@ -2677,7 +2782,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     Channel ch[3] = {};
     bool gainGray = false;
     HalfPlane gainPlane( nullptr, free );
-    std::unique_ptr<GainMapDecode> gainAsync;
+    std::unique_ptr<GainMapStream> gainStream;
 
     uint32_t probeW = 0, probeH = 0;
     const bool mismatchOverlap = m_gainMapOffset >= 0 && !m_cmyk && !altProfile &&
@@ -2698,7 +2803,8 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
             mclog( LogLevel::Error, "JPEG: out of memory staging HDR chunk decode" );
             return false;
         }
-        if( !PrepareGainMap( width, height, ch, gainGray, false, gainPlane, gainAsync ) || !gainPlane )
+        uint32_t gainSrcW = 0, gainSrcH = 0;
+        if( !PrepareGainMap( width, height, ch, gainGray, false, true, gainPlane, gainStream, gainSrcW, gainSrcH ) || !gainPlane )
         {
             mclog( LogLevel::Error, "JPEG: Failed to decode gain map" );
             return false;
@@ -2770,11 +2876,12 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     if( m_gainMapOffset >= 0 )
     {
         const bool allowAsync = !m_cmyk && !altProfile;
-        (void)PrepareGainMap( width, height, ch, gainGray, allowAsync, gainPlane, gainAsync );
+        uint32_t gainSrcW = 0, gainSrcH = 0;
+        (void)PrepareGainMap( width, height, ch, gainGray, allowAsync, false, gainPlane, gainStream, gainSrcW, gainSrcH );
     }
 
-    const bool directHalf = !m_cmyk && !gainPlane && !altIcc && icc->SupportsDirectHalf();
-    const bool fusedGain = !m_cmyk && gainPlane && !altIcc;
+    const bool directHalf = !m_cmyk && !gainPlane && !gainStream && !altIcc && icc->SupportsDirectHalf();
+    const bool fusedGain = !m_cmyk && ( gainPlane || gainStream ) && !altIcc;
     const bool pipeline = m_td && ( directHalf || fusedGain );
 
     std::unique_ptr<uint8_t[]> chunkBufs[2];
@@ -2830,6 +2937,13 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         bool pending = false;
         uint32_t pendingRows = 0;
 
+        bool gainChunkActive = false;
+        uint32_t gainChunkRow = 0;
+        uint32_t gainChunkRowsCur = 0;
+        uint32_t gainChunkOffset = 0;
+        uint32_t gainSinkRows = 0;
+        half_float::half* gainChunkPtr = nullptr;
+
         auto failTransform = [&]() {
             mclog( LogLevel::Error, "JPEG: Failed to create color transform" );
             jpeg_abort( (j_common_ptr)m_cinfo );
@@ -2859,8 +2973,9 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
             }
         };
 
-        auto queueFusedGain = [&]( uint8_t* src, half_float::half* dst, const half_float::half* gm, size_t px ) {
-            chunkFailed.store( false, std::memory_order_relaxed );
+        auto queueFusedGain = [&]( uint8_t* src, half_float::half* dst, const half_float::half* gm, size_t px,
+                                   bool resetFailure = true ) {
+            if( resetFailure ) chunkFailed.store( false, std::memory_order_relaxed );
             for( size_t off = 0; off < px; )
             {
                 const size_t s = std::min( px - off, slicePixels );
@@ -2891,7 +3006,8 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
 
         while( row < height )
         {
-            const uint32_t want = std::min( chunkRows, height - row );
+            uint32_t want = std::min( chunkRows, height - row );
+            if( gainStream && !bands ) want = std::min<uint32_t>( want, 64 );
             uint8_t* buf = nullptr;
             uint32_t n = 0;
             if( bands )
@@ -2925,28 +3041,76 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
             }
             else if( fusedGain )
             {
-                if( gainAsync )
+                if( gainStream )
                 {
-                    gainAsync->WaitRows( row + n );
-                    if( gainAsync->Failed() )
+                    uint32_t done = 0;
+                    while( done < n )
                     {
-                        mclog( LogLevel::Error, "JPEG: Failed to decode gain map" );
-                        jpeg_abort( (j_common_ptr)m_cinfo );
-                        return false;
+                        const uint32_t absRow = row + done;
+                        if( !gainChunkActive )
+                        {
+                            chunkFailed.store( false, std::memory_order_relaxed );
+                            if( !gainStream->Acquire( absRow, gainChunkPtr, gainChunkRowsCur ) )
+                            {
+                                mclog( LogLevel::Error, "JPEG: Failed to decode gain map" );
+                                if( m_td ) m_td->Sync();
+                                jpeg_abort( (j_common_ptr)m_cinfo );
+                                return false;
+                            }
+                            gainChunkRow = absRow;
+                            gainChunkOffset = 0;
+                            gainChunkActive = true;
+                        }
+                        const uint32_t seg = std::min<uint32_t>( n - done, gainChunkRowsCur - gainChunkOffset );
+                        const half_float::half* gm = gainChunkPtr + (size_t)gainChunkOffset * width * ( gainGray ? 1 : 4 );
+                        half_float::half* segDst = sink ?
+                            reinterpret_cast<half_float::half*>( halfChunk.get() ) + (size_t)gainSinkRows * width * 4 :
+                            outBitmap->Data() + (size_t)absRow * width * 4;
+                        queueFusedGain( buf + (size_t)done * width * 4, segDst, gm, (size_t)width * seg, false );
+                        if( !pipeline && chunkFailed.load( std::memory_order_relaxed ) ) return failTransform();
+                        done += seg;
+                        gainChunkOffset += seg;
+                        if( sink ) gainSinkRows += seg;
+                        if( gainChunkOffset == gainChunkRowsCur )
+                        {
+                            if( pipeline )
+                            {
+                                m_td->Sync();
+                                if( chunkFailed.load( std::memory_order_relaxed ) ) return failTransform();
+                            }
+                            if( sink )
+                            {
+                                sink->Push( halfChunk.get(), gainSinkRows );
+                                gainSinkRows = 0;
+                            }
+                            gainStream->Release( gainChunkRow );
+                            gainChunkActive = false;
+                            gainChunkPtr = nullptr;
+                            gainChunkRowsCur = 0;
+                            gainChunkOffset = 0;
+                        }
+                    }
+                    if( !bands && pipeline )
+                    {
+                        m_td->Sync();
+                        if( chunkFailed.load( std::memory_order_relaxed ) ) return failTransform();
                     }
                 }
-                const half_float::half* gm = gainPlane.get() + ( gainGray ? (size_t)row * width : (size_t)row * width * 4 );
-                queueFusedGain( buf, halfDst, gm, px );
-                if( !pipeline && chunkFailed.load( std::memory_order_relaxed ) ) return failTransform();
-                if( pipeline )
+                else
                 {
-                    pending = true;
-                    pendingRows = n;
-                    slot ^= 1;
-                }
-                else if( sink )
-                {
-                    sink->Push( halfChunk.get(), n );
+                    const half_float::half* gm = gainPlane.get() + ( gainGray ? (size_t)row * width : (size_t)row * width * 4 );
+                    queueFusedGain( buf, halfDst, gm, px );
+                    if( !pipeline && chunkFailed.load( std::memory_order_relaxed ) ) return failTransform();
+                    if( pipeline )
+                    {
+                        pending = true;
+                        pendingRows = n;
+                        slot ^= 1;
+                    }
+                    else if( sink )
+                    {
+                        sink->Push( halfChunk.get(), n );
+                    }
                 }
             }
             else
@@ -3010,21 +3174,21 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         }
 
         if( pipeline && !syncPending() ) return failTransform();
-        if( gainAsync )
+        if( row != height || gainChunkActive )
         {
-            gainAsync->Join();
-            if( gainAsync->Failed() )
+            if( m_td ) m_td->Sync();
+            jpeg_abort( (j_common_ptr)m_cinfo );
+            return false;
+        }
+        if( gainStream )
+        {
+            gainStream->Join();
+            if( gainStream->Failed() )
             {
                 mclog( LogLevel::Error, "JPEG: Failed to decode gain map" );
                 jpeg_abort( (j_common_ptr)m_cinfo );
                 return false;
             }
-        }
-
-        if( row != height )
-        {
-            jpeg_abort( (j_common_ptr)m_cinfo );
-            return false;
         }
         if( bands )
         {

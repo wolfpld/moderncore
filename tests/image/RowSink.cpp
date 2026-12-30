@@ -14,10 +14,12 @@
 #include "contrib/half.hpp"
 #include "src/image/BitmapAccumSink.hpp"
 #include "src/image/ImageLoader.hpp"
+#include "src/image/JpgLoader.hpp"
 #include "src/image/RowSink.hpp"
 #include "src/image/TonemappingSink.hpp"
 #include "src/util/Bitmap.hpp"
 #include "src/util/BitmapHdr.hpp"
+#include "src/util/Logs.hpp"
 #include "src/util/TaskDispatch.hpp"
 #include "tests/util/TestUtils.hpp"
 
@@ -39,6 +41,14 @@ namespace
     }
     return px;
 }
+
+struct LogLevelScope
+{
+    explicit LogLevelScope( LogLevel level ) : m_original( GetLogLevel() ) { SetLogLevel( level ); }
+    ~LogLevelScope() { SetLogLevel( m_original ); }
+
+    LogLevel m_original;
+};
 
 class RecordingSink final : public RowSink
 {
@@ -154,7 +164,8 @@ void WritePng( const char* path, const std::vector<uint8_t>& px, uint32_t w, uin
 }
 
 void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, bool subsample, bool progressive = false,
-                const std::vector<uint8_t>* icc = nullptr )
+                const std::vector<uint8_t>* icc = nullptr, uint32_t restartRows = 0, bool rgbComponentIds = false,
+                uint32_t lumaSamp = 0, bool adobeMarker = false )
 {
     auto* f = fopen( path, "wb" );
     REQUIRE( f );
@@ -169,8 +180,30 @@ void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, u
     cmi.in_color_space = JCS_RGB;
     jpeg_set_defaults( &cmi );
     jpeg_set_quality( &cmi, 95, TRUE );
+    if( restartRows ) cmi.restart_in_rows = restartRows;
+    if( rgbComponentIds )
+    {
+        cmi.write_JFIF_header = FALSE;
+        cmi.comp_info[0].component_id = 'R';
+        cmi.comp_info[1].component_id = 'G';
+        cmi.comp_info[2].component_id = 'B';
+    }
+    if( adobeMarker )
+    {
+        cmi.write_JFIF_header = FALSE;
+        cmi.write_Adobe_marker = TRUE;
+    }
     if( progressive ) jpeg_simple_progression( &cmi );
-    if( !subsample )
+    if( lumaSamp )
+    {
+        cmi.comp_info[0].h_samp_factor = lumaSamp >> 4;
+        cmi.comp_info[0].v_samp_factor = lumaSamp & 15;
+        cmi.comp_info[1].h_samp_factor = 1;
+        cmi.comp_info[1].v_samp_factor = 1;
+        cmi.comp_info[2].h_samp_factor = 1;
+        cmi.comp_info[2].v_samp_factor = 1;
+    }
+    else if( !subsample )
     {
         cmi.comp_info[0].h_samp_factor = 1;
         cmi.comp_info[0].v_samp_factor = 1;
@@ -185,6 +218,71 @@ void WriteJpeg( const char* path, const std::vector<uint8_t>& rgb, uint32_t w, u
     jpeg_finish_compress( &cmi );
     jpeg_destroy_compress( &cmi );
     fclose( f );
+}
+
+void WriteFileBytes( const char* path, const std::vector<uint8_t>& bytes )
+{
+    auto* f = fopen( path, "wb" );
+    REQUIRE( f );
+    REQUIRE( fwrite( bytes.data(), 1, bytes.size(), f ) == bytes.size() );
+    fclose( f );
+}
+
+size_t FindScanStart( const std::vector<uint8_t>& bytes, size_t start )
+{
+    REQUIRE( start + 2 <= bytes.size() );
+    REQUIRE( ( bytes[start] == 0xFF && bytes[start + 1] == 0xD8 ) );
+    size_t pos = start + 2;
+    while( pos + 1 < bytes.size() )
+    {
+        if( bytes[pos] != 0xFF )
+        {
+            pos++;
+            continue;
+        }
+        size_t q = pos;
+        while( q < bytes.size() && bytes[q] == 0xFF ) q++;
+        if( q >= bytes.size() ) break;
+        const unsigned marker = bytes[q];
+        if( marker == 0xD8 || marker == 0x01 || ( marker >= 0xD0 && marker <= 0xD7 ) )
+        {
+            pos = q + 1;
+            continue;
+        }
+        if( marker == 0xD9 ) break;
+        if( q + 2 >= bytes.size() ) break;
+        const size_t len = ( size_t( bytes[q + 1] ) << 8 ) | bytes[q + 2];
+        if( len < 2 ) break;
+        const size_t next = q + 1 + len;
+        if( next > bytes.size() ) break;
+        if( marker == 0xDA ) return next;
+        pos = next;
+    }
+    REQUIRE( false );
+    return 0;
+}
+
+void CorruptEntropyBetweenRestartMarkers( std::vector<uint8_t>& bytes, size_t scanStart )
+{
+    size_t first = 0;
+    size_t second = 0;
+    for( size_t i = scanStart; i + 1 < bytes.size(); i++ )
+    {
+        if( bytes[i] == 0xFF && bytes[i + 1] >= 0xD0 && bytes[i + 1] <= 0xD7 )
+        {
+            if( first == 0 ) first = i;
+            else
+            {
+                second = i;
+                break;
+            }
+            i++;
+        }
+    }
+    REQUIRE( first != 0 );
+    REQUIRE( second != 0 );
+    REQUIRE( second > first + 3 );
+    bytes.erase( bytes.begin() + (ptrdiff_t)( first + 3 ), bytes.begin() + (ptrdiff_t)second );
 }
 
 [[nodiscard]] std::vector<uint8_t> SaveSrgbProfile()
@@ -1017,6 +1115,200 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
         bool opaque = true;
         for( size_t i = 3; i < sink.m_pixels.size(); i += 4 ) opaque &= sink.m_pixels[i] == 0xFF;
         CHECK( opaque );
+    }
+    SECTION( "JPEG restart-marker chunks equal sequential decode" )
+    {
+        struct Case
+        {
+            uint32_t w, h;
+            bool subsample;
+            uint32_t restartRows;
+            bool rgbComponentIds;
+            bool adobeMarker;
+            uint32_t lumaSamp;
+            const char* name;
+        };
+        const Case cases[] = {
+            { 512, 600, false, 1, false, false, 0, "rm444.jpg" },
+            { 512, 600, false, 2, false, false, 0, "rm444_r2.jpg" },
+            { 514, 603, true, 1, false, false, 0, "rm420.jpg" },
+            { 514, 603, true, 2, false, false, 0, "rm420_r2.jpg" },
+            { 512, 7000, true, 1, false, false, 0, "rm420_multiwave.jpg" },
+            { 512, 600, false, 1, true, false, 0, "rm444_rgbids.jpg" },
+            { 512, 600, false, 1, true, true, 0, "rm444_adobe.jpg" },
+            { 512, 600, false, 1, false, false, 0x21, "rm422.jpg" },
+            { 512, 600, false, 1, false, false, 0x12, "rm440.jpg" }
+        };
+        TaskDispatch td( 3, "tjband" );
+        td.WaitInit();
+        for( const auto& c : cases )
+        {
+            const auto px = MakeRgba( c.w, c.h );
+            std::vector<uint8_t> rgb( (size_t)c.w * c.h * 3 );
+            for( size_t j = 0; j < (size_t)c.w * c.h; j++ ) for( int ch = 0; ch < 3; ch++ ) rgb[j * 3 + ch] = px[j * 4 + ch];
+            const auto path = tmp.filePath( c.name );
+            WriteJpeg( path.c_str(), rgb, c.w, c.h, c.subsample, false, nullptr, c.restartRows, c.rgbComponentIds,
+                       c.lumaSamp, c.adobeMarker );
+            auto loader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, &td );
+            REQUIRE( loader );
+            RecordingSink sink( false );
+            std::string output;
+            {
+                LogLevelScope logScope( LogLevel::Debug );
+                OutputCapture capture;
+                REQUIRE( loader->LoadChunks( sink ) );
+                output = stripAnsi( capture.getOutput() );
+            }
+            const bool expectBand = HasJpegColorspaceExtensions() && !( c.rgbComponentIds && !c.adobeMarker );
+            if( expectBand )
+            {
+                CHECK( output.find( "JPEG: parallel band decode enabled" ) != std::string::npos );
+            }
+            else
+            {
+                CHECK( output.find( "JPEG: parallel band decode enabled" ) == std::string::npos );
+            }
+            CHECK( Sum( sink.m_counts ) == c.h );
+            auto refLoader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+            REQUIRE( refLoader );
+            auto full = refLoader->Load();
+            REQUIRE( full );
+            CHECK( sink.m_pixels == std::vector<uint8_t>( full->Data(), full->Data() + (size_t)c.w * c.h * 4 ) );
+        }
+    }
+
+    SECTION( "Empty final restart interval uses safe sequential fallback" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto path = tmp.filePath( "rm_empty_final.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true, false, nullptr, 1 );
+        auto bytes = ReadFileBytes( path.c_str() );
+        REQUIRE( bytes.size() >= 4 );
+        const size_t eoi = bytes.size() - 2;
+        REQUIRE( ( bytes[eoi] == 0xFF && bytes[eoi + 1] == 0xD9 ) );
+        size_t lastRst = 0;
+        for( size_t i = 0; i + 1 < eoi; i++ )
+        {
+            if( bytes[i] == 0xFF && bytes[i + 1] >= 0xD0 && bytes[i + 1] <= 0xD7 ) lastRst = i;
+        }
+        REQUIRE( lastRst != 0 );
+        bytes.erase( bytes.begin() + (ptrdiff_t)( lastRst + 2 ), bytes.begin() + (ptrdiff_t)eoi );
+
+        TaskDispatch td( 3, "tjemptyfinal", 2 );
+        td.WaitInit();
+        for( int padded = 0; padded < 2; padded++ )
+        {
+            auto input = bytes;
+            if( padded ) input.insert( input.begin() + (ptrdiff_t)( input.size() - 2 ), 0xFF );
+            const auto badPath = tmp.filePath( padded ? "rm_empty_final_padded_bad.jpg" : "rm_empty_final_bad.jpg" );
+            WriteFileBytes( badPath.c_str(), input );
+
+            auto loader = GetImageLoader( badPath.c_str(), ToneMap::Operator::PbrNeutral, &td );
+            REQUIRE( loader );
+            RecordingSink sink( false );
+            std::string output;
+            {
+                LogLevelScope logScope( LogLevel::Debug );
+                OutputCapture capture;
+                REQUIRE( loader->LoadChunks( sink ) );
+                output = stripAnsi( capture.getOutput() );
+            }
+            CHECK( output.find( "JPEG: parallel band decode enabled" ) == std::string::npos );
+
+            auto refLoader = GetImageLoader( badPath.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+            REQUIRE( refLoader );
+            auto full = refLoader->Load();
+            REQUIRE( full );
+            CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(),
+                                                         (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
+        }
+    }
+
+    SECTION( "Malformed restart-marker JPEG falls back safely" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto path = tmp.filePath( "rm_corrupt.jpg" );
+        const auto badPath = tmp.filePath( "rm_corrupt_bad.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true, false, nullptr, 1 );
+        auto bytes = ReadFileBytes( path.c_str() );
+        size_t rst = 0;
+        for( size_t i = 0; i + 1 < bytes.size(); i++ )
+        {
+            if( bytes[i] == 0xFF && bytes[i + 1] == 0xD0 )
+            {
+                rst = i;
+                break;
+            }
+        }
+        REQUIRE( rst != 0 );
+        bytes[rst + 1] = 0xC4;
+        WriteFileBytes( badPath.c_str(), bytes );
+
+        TaskDispatch td( 3, "tjbandfail" );
+        td.WaitInit();
+        auto loader = GetImageLoader( badPath.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        RecordingSink sink( false );
+        bool loaded = false;
+        std::string output;
+        {
+            LogLevelScope logScope( LogLevel::Debug );
+            OutputCapture capture;
+            loaded = loader->LoadChunks( sink );
+            output = stripAnsi( capture.getOutput() );
+        }
+        CHECK( output.find( "JPEG: parallel band decode enabled" ) == std::string::npos );
+        if( loaded )
+        {
+            CHECK( Sum( sink.m_counts ) == h );
+            auto refLoader = GetImageLoader( badPath.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+            REQUIRE( refLoader );
+            auto full = refLoader->Load();
+            REQUIRE( full );
+            CHECK( sink.m_pixels == std::vector<uint8_t>( full->Data(), full->Data() + sink.m_pixels.size() ) );
+        }
+        else
+        {
+            CHECK( sink.m_aborts == 1 );
+        }
+    }
+    if( HasJpegColorspaceExtensions() )
+    {
+    SECTION( "Truncated-entropy restart-marker JPEG aborts parallel decode" )
+    {
+        const uint32_t w = 512, h = 600;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto path = tmp.filePath( "rm_extra.jpg" );
+        const auto badPath = tmp.filePath( "rm_extra_bad.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true, false, nullptr, 1 );
+        auto bytes = ReadFileBytes( path.c_str() );
+        const size_t scanStart = FindScanStart( bytes, 0 );
+        CorruptEntropyBetweenRestartMarkers( bytes, scanStart );
+        WriteFileBytes( badPath.c_str(), bytes );
+
+        TaskDispatch td( 3, "tjbandfail" );
+        td.WaitInit();
+        auto loader = GetImageLoader( badPath.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        RecordingSink sink( false );
+        std::string output;
+        {
+            LogLevelScope logScope( LogLevel::Debug );
+            OutputCapture capture;
+            CHECK_FALSE( loader->LoadChunks( sink ) );
+            output = stripAnsi( capture.getOutput() );
+        }
+        CHECK( output.find( "JPEG: parallel band decode enabled" ) != std::string::npos );
+        CHECK( sink.m_aborts == 1 );
+    }
     }
     SECTION( "JPEG ICC chunks and progressive decode keep opaque alpha" )
     {

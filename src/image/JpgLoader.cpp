@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <thread>
 #include <jpeglib.h>
+#include <jerror.h>
 #include <lcms2.h>
 #include <math.h>
 #include <setjmp.h>
@@ -255,6 +256,527 @@ void ConvertToHalf( TaskDispatch* td, const float* src, half_float::half* dst, s
     }
     td->Sync();
 }
+
+// Decodes restart-marker-delimited JPEG bands in parallel. Each band is fed to
+// a fresh libjpeg instance as a standalone sequential JPEG whose SOF height is
+// the height of that band; restart markers reset all entropy state, so bands
+// decode identically to a full sequential pass. Vertical fancy upsampling reads
+// the neighbouring iMCU rows, so those rows are decoded as halos and discarded.
+struct JpgBandDecoder
+{
+    static std::unique_ptr<JpgBandDecoder> Create( jpeg_decompress_struct* cinfo, const uint8_t* data, size_t size,
+                                                   TaskDispatch* td, size_t queue ) try
+    {
+        if( !cinfo || !data || size < 4 || !td || td->NumWorkers() < 2 ) return nullptr;
+        if( cinfo->progressive_mode || cinfo->arith_code || cinfo->data_precision != 8 ) return nullptr;
+        if( cinfo->image_width == 0 || cinfo->image_height == 0 ) return nullptr;
+        if( uint64_t( cinfo->image_width ) * cinfo->image_height < 128 * 1024 ) return nullptr;
+
+        const int comps = cinfo->num_components;
+#ifdef JCS_EXTENSIONS
+        static const bool extensions = HasJpegColorspaceExtensions();
+        if( !extensions ) return nullptr;
+        if( comps != 3 || cinfo->jpeg_color_space != JCS_YCbCr ) return nullptr;
+        if( cinfo->out_color_space != JCS_EXT_RGBX ) return nullptr;
+        const J_COLOR_SPACE outSpace = JCS_EXT_RGBX;
+        const int bpp = 4;
+#else
+        return nullptr;
+#endif
+
+        if( data[0] != 0xFF || data[1] != 0xD8 ) return nullptr;
+
+        auto be16 = []( const uint8_t* p ) { return (unsigned)( p[0] << 8 ) | p[1]; };
+        std::vector<uint8_t> header;
+        header.reserve( 1024 );
+        header.push_back( 0xFF );
+        header.push_back( 0xD8 );
+
+        unsigned dri = 0, w = 0, h = 0, hmax = 0, vmax = 0;
+        int sofComps = 0;
+        size_t sofHeightOffset = 0;
+        size_t prefixEnd = 0;
+        size_t pos = 2;
+        bool sawSof = false;
+        while( pos + 2 <= size )
+        {
+            if( data[pos] != 0xFF ) return nullptr;
+            while( pos < size && data[pos] == 0xFF ) pos++;
+            if( pos >= size ) return nullptr;
+            const unsigned marker = data[pos++];
+            if( marker == 0xD9 ) return nullptr;
+            if( marker == 0xD8 || marker == 0x01 || ( marker >= 0xD0 && marker <= 0xD7 ) ) continue;
+            if( pos + 2 > size ) return nullptr;
+            const size_t len = be16( data + pos );
+            if( len < 2 || pos + len > size ) return nullptr;
+            const uint8_t* seg = data + pos + 2;
+            const size_t slen = len - 2;
+
+            if( marker == 0xDA )
+            {
+                if( !sawSof || !dri || !w || !h || !hmax || !vmax ) return nullptr;
+                const size_t sosHeaderLen = size_t( 1 ) + size_t( comps ) * 2 + 3;
+                if( slen < 1 || seg[0] != (uint8_t)comps || slen != sosHeaderLen ) return nullptr;
+                if( seg[1 + comps * 2] != 0 || seg[2 + comps * 2] != 63 || seg[3 + comps * 2] != 0 ) return nullptr;
+                if( cinfo->image_width != w || cinfo->image_height != h || cinfo->num_components != comps ) return nullptr;
+                if( cinfo->comps_in_scan != comps || cinfo->restart_interval != dri ) return nullptr;
+                header.push_back( 0xFF );
+                header.push_back( 0xDA );
+                header.push_back( data[pos] );
+                header.push_back( data[pos + 1] );
+                header.insert( header.end(), seg, seg + slen );
+                prefixEnd = pos + len;
+                break;
+            }
+            const bool colorMarker = ( marker == 0xE0 && slen >= 5 && memcmp( seg, "JFIF\0", 5 ) == 0 ) ||
+                                     ( marker == 0xEE && slen >= 12 && memcmp( seg, "Adobe", 5 ) == 0 );
+            if( marker == 0xDB || marker == 0xC4 || marker == 0xDD || marker == 0xC0 || marker == 0xC1 || colorMarker )
+            {
+                if( marker == 0xDD )
+                {
+                    if( slen < 2 ) return nullptr;
+                    dri = be16( seg );
+                }
+                else if( marker == 0xC0 || marker == 0xC1 )
+                {
+                    if( sawSof || slen < 8 ) return nullptr;
+                    sawSof = true;
+                    if( seg[0] != 8 ) return nullptr;
+                    h = be16( seg + 1 );
+                    w = be16( seg + 3 );
+                    sofComps = seg[5];
+                    if( sofComps != comps || slen < size_t( 6 ) + size_t( comps ) * 3 ) return nullptr;
+                    hmax = 0;
+                    vmax = 0;
+                    for( int c = 0; c < comps; c++ )
+                    {
+                        const unsigned hv = seg[7 + c * 3];
+                        hmax = std::max( hmax, hv >> 4 );
+                        vmax = std::max( vmax, hv & 15 );
+                    }
+                    if( hmax == 0 || vmax == 0 || hmax > 4 || vmax > 4 ) return nullptr;
+                    header.push_back( 0xFF );
+                    header.push_back( (uint8_t)marker );
+                    header.push_back( data[pos] );
+                    header.push_back( data[pos + 1] );
+                    const size_t payloadStart = header.size();
+                    header.insert( header.end(), seg, seg + slen );
+                    sofHeightOffset = payloadStart + 1;
+                }
+                else
+                {
+                    header.push_back( 0xFF );
+                    header.push_back( (uint8_t)marker );
+                    header.push_back( data[pos] );
+                    header.push_back( data[pos + 1] );
+                    header.insert( header.end(), seg, seg + slen );
+                }
+            }
+            pos += len;
+        }
+        if( !prefixEnd || !sofHeightOffset ) return nullptr;
+        // Libjpeg uses 8x8 MCUs for single-component scans, regardless of sampling factors.
+        if( comps == 1 && ( hmax != 1 || vmax != 1 ) ) return nullptr;
+
+        const uint32_t mcuRowW = ( w + 8 * hmax - 1 ) / ( 8 * hmax );
+        if( dri == 0 || dri % mcuRowW != 0 ) return nullptr;
+        const uint32_t intervalRows = dri / mcuRowW;  // MCU rows per restart interval
+        if( intervalRows == 0 ) return nullptr;
+        const uint32_t mcuRowH = 8 * vmax;
+        const uint32_t mcuRows = ( h + mcuRowH - 1 ) / mcuRowH;
+        const uint32_t totalIntervals = ( mcuRows + intervalRows - 1 ) / intervalRows;
+        if( totalIntervals < 2 ) return nullptr;
+
+        std::vector<size_t> rsts;
+        std::vector<size_t> rstStarts;
+        rsts.reserve( totalIntervals );
+        rstStarts.reserve( totalIntervals );
+        size_t scanEnd = 0;
+        size_t eoiMarkerStart = 0;
+        size_t p = prefixEnd;
+        while( p + 1 < size )
+        {
+            const uint8_t* ff = (const uint8_t*)memchr( data + p, 0xFF, size - p - 1 );
+            if( !ff ) return nullptr;
+            p = (size_t)( ff - data );
+            size_t q = p;
+            while( q < size && data[q] == 0xFF ) q++;
+            if( q >= size ) return nullptr;
+            const unsigned c = data[q];
+            if( c == 0x00 )
+            {
+                p = q + 1;
+                continue;
+            }
+            if( c == 0xD9 )
+            {
+                scanEnd = q - 1;
+                eoiMarkerStart = p;
+                break;
+            }
+            if( c >= 0xD0 && c <= 0xD7 )
+            {
+                if( (unsigned)( c - 0xD0 ) != ( rsts.size() & 7 ) ) return nullptr;
+                rsts.push_back( q - 1 );
+                rstStarts.push_back( p );
+                p = q + 1;
+                continue;
+            }
+            return nullptr;  // Another scan or an unexpected marker in the scan data.
+        }
+        if( !scanEnd || !eoiMarkerStart || rsts.size() + 1 < totalIntervals || rsts.size() > totalIntervals ) return nullptr;
+        size_t intervalStart = prefixEnd;
+        for( size_t i = 0; i < rsts.size(); i++ )
+        {
+            if( rstStarts[i] <= intervalStart ) return nullptr;
+            intervalStart = rsts[i] + 2;
+        }
+        if( eoiMarkerStart <= intervalStart ) return nullptr;
+
+        // Choose a band size that balances restart-interval granularity,
+        // halo overhead, setup cost and slot memory. A wave of bands is decoded
+        // and consumed together; the main thread participates in each wave.
+        const uint32_t haloIntervals = vmax > 1 ? 1 : 0;
+        constexpr size_t slotBudget = size_t( 12 ) * 1024 * 1024;
+        constexpr double setupCost = 0.5;
+        uint32_t bestG = 0, bestBands = 0;
+        double bestCost = 1e100;
+        for( uint32_t g = 1; g <= totalIntervals; g++ )
+        {
+            const uint32_t bands = ( totalIntervals + g - 1 ) / g;
+            const uint32_t slots = std::min<uint32_t>( (uint32_t)td->NumWorkers() + 1, bands );
+            const uint64_t rowsPerBand = uint64_t( g ) * intervalRows * mcuRowH;
+            const uint64_t bytes = uint64_t( slots ) * rowsPerBand * w * bpp;
+            if( bytes > slotBudget ) continue;
+            const uint32_t waves = ( bands + slots - 1 ) / slots;
+            const double cost = double( waves ) * ( double( g ) + 2.0 * haloIntervals + setupCost );
+            if( cost < bestCost )
+            {
+                bestCost = cost;
+                bestG = g;
+                bestBands = bands;
+            }
+        }
+        if( !bestG || bestBands < 2 || bestCost >= double( totalIntervals ) ) return nullptr;
+
+        auto decoder = std::unique_ptr<JpgBandDecoder>( new JpgBandDecoder( data, std::move( header ), sofHeightOffset,
+                                                                            prefixEnd, scanEnd, w, h, dri, mcuRowH, intervalRows,
+                                                                            vmax, totalIntervals, bestG, bestBands,
+                                                                            std::move( rsts ), td, queue, outSpace, bpp ) );
+        mclog( LogLevel::Debug, "JPEG: parallel band decode enabled: %u bands, %u rows per band",
+               bestBands, bestG * intervalRows * mcuRowH );
+        return decoder;
+    }
+    catch( const std::bad_alloc& )
+    {
+        return nullptr;
+    }
+
+    ~JpgBandDecoder()
+    {
+        if( m_td ) m_td->Sync( m_queue );
+    }
+    NoCopy( JpgBandDecoder );
+
+    uint32_t ReadRows( uint8_t* dst, uint32_t want )
+    {
+        uint32_t n = 0;
+        while( n < want && m_row < m_height )
+        {
+            if( m_failed.load( std::memory_order_relaxed ) ) return n;
+            const uint32_t band = m_row / m_rowsPerBand;
+            if( band < m_waveStart || band >= m_waveStart + m_waveCount )
+            {
+                m_td->Sync( m_queue );
+                if( m_failed.load( std::memory_order_relaxed ) ) return n;
+                m_waveStart = band;
+                m_waveCount = std::min<uint32_t>( (uint32_t)m_slots.size(), m_bands - band );
+                for( uint32_t i = 0; i < m_waveCount; i++ )
+                {
+                    const uint32_t b = band + i;
+                    uint8_t* slot = m_slots[i].get();
+                    m_td->Queue( [this, b, i, slot] { DecodeBand( b, i, slot ); }, m_queue );
+                }
+                m_td->Sync( m_queue );
+                if( m_failed.load( std::memory_order_relaxed ) ) return n;
+            }
+            const uint32_t y0 = band * m_rowsPerBand;
+            const uint32_t off = m_row - y0;
+            const uint32_t rows = std::min<uint32_t>( std::min<uint32_t>( want - n, m_height - m_row ),
+                                                      m_rowsPerBand - off );
+            memcpy( dst + (size_t)n * m_width * m_bpp,
+                    m_slots[band - m_waveStart].get() + (size_t)off * m_width * m_bpp,
+                    (size_t)rows * m_width * m_bpp );
+            m_row += rows;
+            n += rows;
+        }
+        return n;
+    }
+
+    [[nodiscard]] bool Finish()
+    {
+        m_td->Sync( m_queue );
+        return !m_failed.load( std::memory_order_relaxed ) && m_row == m_height;
+    }
+
+private:
+    struct BandSrc
+    {
+        jpeg_source_mgr pub;
+        const uint8_t* p[3];
+        size_t n[3];
+        int stage = 0;
+    };
+
+    static void InitSrc( j_decompress_ptr cinfo )
+    {
+        auto* s = (BandSrc*)cinfo->src;
+        s->stage = -1;
+        s->pub.next_input_byte = s->p[0];
+        s->pub.bytes_in_buffer = 0;
+        FillSrc( cinfo );
+    }
+
+    static boolean FillSrc( j_decompress_ptr cinfo )
+    {
+        auto* s = (BandSrc*)cinfo->src;
+        while( ++s->stage < 3 )
+        {
+            if( s->n[s->stage] == 0 ) continue;
+            s->pub.next_input_byte = s->p[s->stage];
+            s->pub.bytes_in_buffer = s->n[s->stage];
+            return TRUE;
+        }
+        cinfo->err->error_exit( (j_common_ptr)cinfo );
+        return FALSE;
+    }
+
+    static void SkipSrc( j_decompress_ptr cinfo, long len )
+    {
+        if( len <= 0 ) return;
+        auto* s = (BandSrc*)cinfo->src;
+        while( (size_t)len > s->pub.bytes_in_buffer )
+        {
+            len -= (long)s->pub.bytes_in_buffer;
+            if( !FillSrc( cinfo ) ) return;
+        }
+        s->pub.next_input_byte += len;
+        s->pub.bytes_in_buffer -= (size_t)len;
+    }
+
+    static boolean ResyncSrc( j_decompress_ptr cinfo, int )
+    {
+        // A band starts after a restart marker, so its marker numbering no
+        // longer matches libjpeg's expectation starting at RST0. Accept any RST.
+        if( cinfo->unread_marker >= 0xD0 && cinfo->unread_marker <= 0xD7 )
+        {
+            cinfo->unread_marker = 0;
+            return TRUE;
+        }
+        cinfo->err->error_exit( (j_common_ptr)cinfo );
+        return FALSE;
+    }
+
+    static void TermSrc( j_decompress_ptr ) {}
+
+    JpgBandDecoder( const uint8_t* data, std::vector<uint8_t> header, size_t sofHeightOffset,
+                    size_t prefixEnd, size_t scanEnd, uint32_t width, uint32_t height, unsigned dri,
+                    uint32_t mcuRowH, uint32_t intervalRows, uint32_t vmax, uint32_t totalIntervals,
+                    uint32_t intervalsPerBand, uint32_t bands, std::vector<size_t> rsts, TaskDispatch* td, size_t queue,
+                    J_COLOR_SPACE outSpace, int bpp )
+        : m_data( data )
+        , m_header( std::move( header ) )
+        , m_sofHeightOffset( sofHeightOffset )
+        , m_prefixEnd( prefixEnd )
+        , m_scanEnd( scanEnd )
+        , m_width( width )
+        , m_height( height )
+        , m_dri( dri )
+        , m_mcuRowH( mcuRowH )
+        , m_intervalRows( intervalRows )
+        , m_vmax( vmax )
+        , m_totalIntervals( totalIntervals )
+        , m_intervalsPerBand( intervalsPerBand )
+        , m_rowsPerBand( intervalsPerBand * intervalRows * mcuRowH )
+        , m_bands( bands )
+        , m_rsts( std::move( rsts ) )
+        , m_td( td )
+        , m_queue( queue )
+        , m_outSpace( outSpace )
+        , m_bpp( bpp )
+    {
+        const uint32_t slots = std::min<uint32_t>( (uint32_t)td->NumWorkers() + 1, bands );
+        m_slots.resize( slots );
+        m_headers.resize( slots );
+        m_cinfos.resize( slots );
+        const size_t slotBytes = (size_t)m_width * m_bpp * m_rowsPerBand;
+        for( uint32_t i = 0; i < slots; i++ )
+        {
+            m_slots[i].reset( new uint8_t[slotBytes] );
+            m_headers[i] = m_header;
+        }
+    }
+
+    void DecodeBand( uint32_t band, uint32_t slot, uint8_t* dst )
+    {
+        static const uint8_t eoi[2] = { 0xFF, 0xD9 };
+        const uint32_t startInt = band * m_intervalsPerBand;
+        const uint32_t endInt = std::min<uint32_t>( startInt + m_intervalsPerBand, m_totalIntervals );
+        const uint32_t halo = m_vmax > 1 ? 1 : 0;
+        const uint32_t decStartInt = startInt > 0 ? startInt - halo : 0;
+        const uint32_t decEndInt = endInt < m_totalIntervals ? endInt + halo : endInt;
+
+        const size_t slStart = decStartInt == 0 ? m_prefixEnd : m_rsts[decStartInt - 1] + 2;
+        const size_t slEnd = decEndInt < m_totalIntervals ? m_rsts[decEndInt - 1] + 2 : m_scanEnd;
+        if( slEnd <= slStart )
+        {
+            m_failed.store( true, std::memory_order_relaxed );
+            return;
+        }
+
+        const uint32_t baseRow = decStartInt * m_intervalRows * m_mcuRowH;
+        const uint32_t decodedEndRow = std::min<uint32_t>( decEndInt * m_intervalRows * m_mcuRowH, m_height );
+        const uint32_t synthHeight = decodedEndRow - baseRow;
+
+        auto& header = m_headers[slot];
+        const uint32_t sh = synthHeight;
+        header[m_sofHeightOffset] = (uint8_t)( sh >> 8 );
+        header[m_sofHeightOffset + 1] = (uint8_t)( sh & 0xFF );
+
+        struct BandError
+        {
+            JpgErrorMgr err;
+            bool truncated = false;
+        } bandErr;
+
+        auto& c = m_cinfos[slot];
+        memset( &c, 0, sizeof( c ) );
+        c.err = jpeg_std_error( &bandErr.err.pub );
+        bandErr.err.pub.error_exit = []( j_common_ptr ci ) {
+            longjmp( ( (JpgErrorMgr*)ci->err )->setjmp_buffer, 1 );
+        };
+        bandErr.err.pub.emit_message = []( j_common_ptr ci, int msg_level ) {
+            if( msg_level < 0 )
+            {
+                if( ci->err->msg_code == JWRN_HIT_MARKER )
+                {
+                    ( (BandError*)ci->client_data )->truncated = true;
+                }
+                ci->err->output_message( ci );
+            }
+        };
+        if( setjmp( bandErr.err.setjmp_buffer ) )
+        {
+            bandErr.err.pub.output_message( (j_common_ptr)&c );
+            jpeg_destroy_decompress( &c );
+            m_failed.store( true, std::memory_order_relaxed );
+            return;
+        }
+        jpeg_create_decompress( &c );
+        c.client_data = &bandErr;
+
+        BandSrc src{};
+        src.p[0] = header.data();
+        src.n[0] = header.size();
+        src.p[1] = m_data + slStart;
+        src.n[1] = slEnd - slStart;
+        src.p[2] = eoi;
+        src.n[2] = sizeof( eoi );
+        src.pub.init_source = InitSrc;
+        src.pub.fill_input_buffer = FillSrc;
+        src.pub.skip_input_data = SkipSrc;
+        src.pub.resync_to_restart = ResyncSrc;
+        src.pub.term_source = TermSrc;
+        c.src = &src.pub;
+
+        jpeg_read_header( &c, TRUE );
+        c.out_color_space = m_outSpace;
+        // Start with a zero restart counter so the first MCU initializes the
+        // entropy decoder from a synthetic RST0; the real markers then follow.
+        c.restart_interval = 0;
+        jpeg_start_decompress( &c );
+        c.restart_interval = m_dri;
+        c.unread_marker = 0xD0;
+
+        if( c.output_width != m_width || c.output_height != synthHeight || c.output_components != m_bpp )
+        {
+            jpeg_destroy_decompress( &c );
+            m_failed.store( true, std::memory_order_relaxed );
+            return;
+        }
+
+        const uint32_t y0 = startInt * m_intervalRows * m_mcuRowH;
+        const uint32_t bandRows = std::min<uint32_t>( m_rowsPerBand, m_height - y0 );
+        const uint32_t skipRows = y0 - baseRow;
+        if( skipRows )
+        {
+            uint32_t s = 0;
+            while( s < skipRows )
+            {
+                JSAMPROW rp = dst;
+                if( jpeg_read_scanlines( &c, &rp, 1 ) != 1 )
+                {
+                    jpeg_destroy_decompress( &c );
+                    m_failed.store( true, std::memory_order_relaxed );
+                    return;
+                }
+                s++;
+            }
+        }
+
+        uint32_t n = 0;
+        while( n < bandRows )
+        {
+            JSAMPROW rows[64];
+            const uint32_t batch = std::min<uint32_t>( 64, bandRows - n );
+            for( uint32_t i = 0; i < batch; i++ )
+            {
+                rows[i] = dst + (size_t)( n + i ) * m_width * m_bpp;
+            }
+            const JDIMENSION got = jpeg_read_scanlines( &c, rows, batch );
+            if( got == 0 )
+            {
+                jpeg_destroy_decompress( &c );
+                m_failed.store( true, std::memory_order_relaxed );
+                return;
+            }
+            n += (uint32_t)got;
+        }
+
+        // Bottom halo rows are intentionally left unread; decoding them would
+        // only produce output that is discarded.
+        jpeg_destroy_decompress( &c );
+        if( bandErr.truncated ) m_failed.store( true, std::memory_order_relaxed );
+    }
+
+    const uint8_t* m_data;
+    std::vector<uint8_t> m_header;
+    size_t m_sofHeightOffset;
+    size_t m_prefixEnd;
+    size_t m_scanEnd;
+    uint32_t m_width;
+    uint32_t m_height;
+    unsigned m_dri;
+    uint32_t m_mcuRowH;
+    uint32_t m_intervalRows;
+    uint32_t m_vmax;
+    uint32_t m_totalIntervals;
+    uint32_t m_intervalsPerBand;
+    uint32_t m_rowsPerBand;
+    uint32_t m_bands;
+    std::vector<size_t> m_rsts;
+    TaskDispatch* m_td;
+    size_t m_queue;
+    J_COLOR_SPACE m_outSpace;
+    int m_bpp;
+    std::vector<std::unique_ptr<uint8_t[]>> m_slots;
+    std::vector<std::vector<uint8_t>> m_headers;
+    std::vector<jpeg_decompress_struct> m_cinfos;
+    uint32_t m_row = 0;
+    uint32_t m_waveStart = 0;
+    uint32_t m_waveCount = 0;
+    std::atomic<bool> m_failed{ false };
+};
 }
 
 struct BaseDecodeRing
@@ -1327,6 +1849,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     std::vector<uint8_t> chunkBufs[2];
     std::vector<JSAMPROW> rowPtrs;
     std::unique_ptr<uint8_t[]> rowBuf;
+    std::unique_ptr<JpgBandDecoder> bands;
     try
     {
         chunkBufs[0].resize( (size_t)iw * 4 * chunkRows );
@@ -1349,6 +1872,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
         {
             m_cinfo->err->output_message( (j_common_ptr)m_cinfo );
             jpeg_abort( (j_common_ptr)m_cinfo );
+            bands.reset();
             if( fast )
             {
                 if( m_td ) m_td->Sync();
@@ -1369,9 +1893,11 @@ bool JpgLoader::LoadChunks( RowSink& sink )
 
         CheckPanic( m_cinfo->output_width == iw && m_cinfo->output_height == ih, "JPEG output dimensions changed" );
         const uint32_t width = iw, height = ih;
+        bands = JpgBandDecoder::Create( m_cinfo, MappedData(), m_buf->size(), m_td, 0 );
         {
             if( !sink.Begin( width, height, Colorspace::BT709, m_orientation, false ) )
             {
+                jpeg_abort( (j_common_ptr)m_cinfo );
                 sink.Abort();
                 return false;
             }
@@ -1434,12 +1960,17 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                 }
             };
 
-            while( m_cinfo->output_scanline < m_cinfo->output_height )
+            uint32_t row = 0;
+            while( row < height )
             {
-                const uint32_t want = std::min( chunkRows, height - m_cinfo->output_scanline );
+                const uint32_t want = std::min( chunkRows, height - row );
                 uint8_t* buf = chunkBufs[slot].data();
                 uint32_t n = 0;
-                if( m_cmyk || extensions )
+                if( bands )
+                {
+                    n = bands->ReadRows( buf, want );
+                }
+                else if( m_cmyk || extensions )
                 {
                     for( uint32_t i = 0; i < want; i++ ) rowPtrs[i] = buf + (size_t)i * width * 4;
                     while( n < want )
@@ -1481,13 +2012,24 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                     }
                 }
                 if( n == 0 ) break;
+                row += n;
                 flushPending();
                 processChunk( n, slot );
                 slot ^= 1;
             }
             flushPending();
 
-            jpeg_finish_decompress( m_cinfo );
+            bool decoded = true;
+            if( bands )
+            {
+                decoded = bands->Finish();
+                jpeg_abort( (j_common_ptr)m_cinfo );
+            }
+            else
+            {
+                jpeg_finish_decompress( m_cinfo );
+                decoded = m_cinfo->output_scanline >= m_cinfo->output_height;
+            }
 
             if( fast )
             {
@@ -1511,7 +2053,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
                 profileOut = nullptr;
             }
 
-            if( m_cinfo->output_scanline < m_cinfo->output_height )
+            if( !decoded )
             {
                 sink.Abort();
                 return false;
@@ -1524,6 +2066,7 @@ bool JpgLoader::LoadChunks( RowSink& sink )
     {
         mclog( LogLevel::Error, "JPEG: out of memory during chunk streaming" );
         if( m_td ) m_td->Sync();
+        jpeg_abort( (j_common_ptr)m_cinfo );
         if( fast )
         {
             FastIccTransform* f = fast;

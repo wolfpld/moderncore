@@ -1794,6 +1794,54 @@ static void SetOpaqueAlpha( float* ptr, size_t px )
     }
 }
 
+struct GainChunkTarget
+{
+    half_float::half* dst;
+    uint32_t width;
+    uint32_t y0;
+    uint32_t channels;
+};
+
+static void GainChunkCallback( const void* ptr, int numPixels, int x, int y, void* user )
+{
+    auto* t = (GainChunkTarget*)user;
+    memcpy( t->dst + ( (size_t)( y - t->y0 ) * t->width + x ) * t->channels, ptr,
+            (size_t)numPixels * t->channels * sizeof( half_float::half ) );
+}
+
+// Resizes rows [row, row+rows) of a gain map into dst, using stb_image_resize's
+// full-output mapping so tiled rows stay aligned with a whole-frame resize.
+static bool ResizeGainMapChunk( TaskDispatch* td, const half_float::half* plane, uint32_t inW, uint32_t inH,
+                                uint32_t outW, uint32_t outH, uint32_t row, uint32_t rows, bool gray,
+                                half_float::half* dst )
+{
+    GainChunkTarget target{ dst, outW, row, gray ? 1u : 4u };
+    STBIR_RESIZE resize;
+    stbir_resize_init( &resize, plane, inW, inH, 0, nullptr, (int)outW, (int)outH, 0,
+                       gray ? STBIR_1CHANNEL : STBIR_RGBA, STBIR_TYPE_HALF_FLOAT );
+    stbir_set_pixel_callbacks( &resize, nullptr, GainChunkCallback );
+    stbir_set_user_data( &resize, &target );
+    if( !gray ) stbir_set_non_pm_alpha_speed_over_quality( &resize, 1 );
+    if( !stbir_set_pixel_subrect( &resize, 0, (int)row, (int)outW, (int)rows ) ) return false;
+
+    if( !td )
+    {
+        return stbir_resize_extended( &resize ) != 0;
+    }
+    auto threads = td->NumWorkers() + 1;
+    auto splits = stbir_build_samplers_with_splits( &resize, threads );
+    if( !splits ) return false;
+    for( size_t i = 0; i < splits; i++ )
+    {
+        td->Queue( [i, &resize] {
+            CheckPanic( stbir_resize_extended_split( &resize, i, 1 ), "Failed to resize gain map" );
+        } );
+    }
+    td->Sync();
+    stbir_free_samplers( &resize );
+    return true;
+}
+
 namespace
 {
 cmsHPROFILE CreateLinearProfileFromICC( const void* icc, unsigned int size )
@@ -2690,7 +2738,7 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
     planeOut.reset( rawPlane );
     rawPlane = nullptr;
 
-    if( gmW != bw || gmH != bh )
+    if( !deferResize && ( gmW != bw || gmH != bh ) )
     {
         if( gray ) planeOut = ResizePlane( m_td, planeOut.get(), gmW, gmH, bw, bh );
         else planeOut = ResizeGainMapRgba( m_td, planeOut.get(), gmW, gmH, bw, bh );
@@ -2792,6 +2840,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     {
         std::unique_ptr<BaseDecodeRing> ring;
         std::unique_ptr<uint16_t[]> halfChunk;
+        HalfPlane gainChunk( nullptr, free );
         try
         {
             ring = std::make_unique<BaseDecodeRing>( m_cinfo, width, height, chunkRows, direct, extensions && !m_cmyk );
@@ -2807,6 +2856,29 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         if( !PrepareGainMap( width, height, ch, gainGray, false, true, gainPlane, gainStream, gainSrcW, gainSrcH ) || !gainPlane )
         {
             mclog( LogLevel::Error, "JPEG: Failed to decode gain map" );
+            return false;
+        }
+        // Large resized gain planes are resampled per decoded chunk so the
+        // full-resolution intermediate never has to be materialized.
+        const bool streamResize = size_t( width ) * height * ( gainGray ? 1 : 4 ) * sizeof( half_float::half ) > 32 * 1024 * 1024;
+        try
+        {
+            if( streamResize )
+            {
+                gainChunk.reset( PixelAllocUninitialized<half_float::half>( width, chunkRows, gainGray ? 1 : 4 ) );
+            }
+            else if( gainGray )
+            {
+                gainPlane = ResizePlane( m_td, gainPlane.get(), gainSrcW, gainSrcH, width, height );
+            }
+            else
+            {
+                gainPlane = ResizeGainMapRgba( m_td, gainPlane.get(), gainSrcW, gainSrcH, width, height );
+            }
+        }
+        catch( const std::bad_alloc& )
+        {
+            mclog( LogLevel::Error, "JPEG: out of memory staging resized gain map" );
             return false;
         }
 
@@ -2846,9 +2918,22 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
             uint8_t* buf = nullptr;
             uint32_t row = 0, n = 0;
             if( !ring->WaitChunk( buf, row, n ) ) break;
+            const half_float::half* gm;
+            if( streamResize )
+            {
+                if( !ResizeGainMapChunk( m_td, gainPlane.get(), gainSrcW, gainSrcH, width, height, row, n, gainGray, gainChunk.get() ) )
+                {
+                    mclog( LogLevel::Error, "JPEG: Failed to resize gain map" );
+                    return false;
+                }
+                gm = gainChunk.get();
+            }
+            else
+            {
+                gm = gainPlane.get() + ( gainGray ? (size_t)row * width : (size_t)row * width * 4 );
+            }
             const size_t px = size_t( width ) * n;
             half_float::half* halfDst = sink ? reinterpret_cast<half_float::half*>( halfChunk.get() ) : outBitmap->Data() + (size_t)row * width * 4;
-            const half_float::half* gm = gainPlane.get() + ( gainGray ? (size_t)row * width : (size_t)row * width * 4 );
             queueFusedGain( buf, halfDst, gm, px );
             bool failed = chunkFailed.load( std::memory_order_relaxed );
             if( m_td )

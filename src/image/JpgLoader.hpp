@@ -3,6 +3,7 @@
 #include <memory>
 #include <pugixml.hpp>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include "ImageLoader.hpp"
 #include "util/NoCopy.hpp"
@@ -47,7 +48,8 @@ private:
     [[nodiscard]] std::unique_ptr<Bitmap> LoadNoColorspace();
     [[nodiscard]] std::unique_ptr<Bitmap> DecodeSdrFull();
     [[nodiscard]] bool PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray, bool allowAsync,
-                                       std::unique_ptr<half_float::half[]>& plane, std::unique_ptr<GainMapDecode>& async );
+                                       std::unique_ptr<half_float::half[], decltype(&free)>& plane,
+                                       std::unique_ptr<GainMapDecode>& async );
     bool LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSink* sink );
 
     bool m_valid;

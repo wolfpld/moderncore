@@ -12,6 +12,7 @@
 #include <setjmp.h>
 #include <stb_image_resize2.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <type_traits>
 
@@ -33,6 +34,8 @@
 #include "util/TaskDispatch.hpp"
 
 #include "data/CmykIcm.hpp"
+
+using HalfPlane = std::unique_ptr<half_float::half[], decltype(&free)>;
 
 JpgLoader::JpgLoader( const std::shared_ptr<FileWrapper>& file, TaskDispatch* td )
     : m_td( td )
@@ -817,8 +820,7 @@ struct BaseDecodeRing
         , m_direct( direct )
         , m_rgbx( rgbx )
     {
-        m_slots.resize( SlotCount );
-        for( auto& s : m_slots ) s.resize( (size_t)width * 4 * chunkRows );
+        for( auto& s : m_slots ) s.reset( new uint8_t[(size_t)width * 4 * chunkRows] );
         m_rows.resize( SlotCount );
         m_rowCounts.resize( SlotCount );
         m_rowPtrs.resize( chunkRows );
@@ -840,7 +842,7 @@ struct BaseDecodeRing
         std::unique_lock lock( m_mutex );
         m_cvNotEmpty.wait( lock, [this] { return m_count > 0 || m_done || m_failed || m_stopped; } );
         if( m_failed || m_stopped || m_count == 0 ) return false;
-        buf = m_slots[m_read].data();
+        buf = m_slots[m_read].get();
         row = m_rows[m_read];
         rows = m_rowCounts[m_read];
         return true;
@@ -918,7 +920,7 @@ private:
                 slotIdx = m_write;
             }
             const uint32_t want = std::min<uint32_t>( m_chunkRows, m_height - row );
-            const uint32_t n = ReadJpegRows( m_cinfo, m_slots[slotIdx].data(), m_rowPtrs.data(), m_rowBuf.get(),
+            const uint32_t n = ReadJpegRows( m_cinfo, m_slots[slotIdx].get(), m_rowPtrs.data(), m_rowBuf.get(),
                                              m_width, want, m_direct, comps );
             if( n == 0 ) break;
             {
@@ -951,7 +953,7 @@ private:
     bool m_direct;
     bool m_rgbx;
 
-    std::vector<std::vector<uint8_t>> m_slots;
+    std::unique_ptr<uint8_t[]> m_slots[SlotCount];
     std::vector<uint32_t> m_rows;
     std::vector<uint32_t> m_rowCounts;
     std::vector<JSAMPROW> m_rowPtrs;
@@ -1618,11 +1620,11 @@ static void ConvertGainMapRgbRow( const uint8_t* src, half_float::half* dst, uin
     }
 }
 
-static std::unique_ptr<half_float::half[]> ResizePlane( TaskDispatch* td, const half_float::half* plane, size_t inW, size_t inH, size_t outW, size_t outH )
+static HalfPlane ResizePlane( TaskDispatch* td, const half_float::half* plane, size_t inW, size_t inH, size_t outW, size_t outH )
 {
-    std::unique_ptr<half_float::half[]> data( PixelAlloc<half_float::half>( outW, outH, 1 ) );
+    auto data = PixelAllocUninitialized<half_float::half>( outW, outH, 1 );
     STBIR_RESIZE resize;
-    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_1CHANNEL, STBIR_TYPE_HALF_FLOAT );
+    stbir_resize_init( &resize, plane, inW, inH, 0, data, outW, outH, 0, STBIR_1CHANNEL, STBIR_TYPE_HALF_FLOAT );
     if( !td )
     {
         CheckPanic( stbir_resize_extended( &resize ), "Failed to resize gain map" );
@@ -1641,19 +1643,19 @@ static std::unique_ptr<half_float::half[]> ResizePlane( TaskDispatch* td, const 
         td->Sync();
         stbir_free_samplers( &resize );
     }
-    return data;
+    return HalfPlane( data, free );
 }
 
-static std::unique_ptr<half_float::half[]> ResizeGainMapRgba( TaskDispatch* td, const half_float::half* plane, size_t inW, size_t inH, size_t outW, size_t outH )
+static HalfPlane ResizeGainMapRgba( TaskDispatch* td, const half_float::half* plane, size_t inW, size_t inH, size_t outW, size_t outH )
 {
-    std::unique_ptr<half_float::half[]> data( PixelAlloc<half_float::half>( outW, outH, 4 ) );
+    auto data = PixelAllocUninitialized<half_float::half>( outW, outH, 4 );
     STBIR_RESIZE resize;
-    stbir_resize_init( &resize, plane, inW, inH, 0, data.get(), outW, outH, 0, STBIR_RGBA, STBIR_TYPE_HALF_FLOAT );
+    stbir_resize_init( &resize, plane, inW, inH, 0, data, outW, outH, 0, STBIR_RGBA, STBIR_TYPE_HALF_FLOAT );
     stbir_set_non_pm_alpha_speed_over_quality( &resize, 1 );
     if( !td )
     {
         CheckPanic( stbir_resize_extended( &resize ), "Failed to resize gain map" );
-        return data;
+        return HalfPlane( data, free );
     }
     auto threads = td->NumWorkers() + 1;
     threads = stbir_build_samplers_with_splits( &resize, threads );
@@ -1666,7 +1668,7 @@ static std::unique_ptr<half_float::half[]> ResizeGainMapRgba( TaskDispatch* td, 
     }
     td->Sync();
     stbir_free_samplers( &resize );
-    return data;
+    return HalfPlane( data, free );
 }
 
 static void SetOpaqueAlpha( float* ptr, size_t px )
@@ -2246,7 +2248,7 @@ bool JpgLoader::ProbeGainMap( uint32_t& gmW, uint32_t& gmH )
 }
 
 bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gray, bool allowAsync,
-                                std::unique_ptr<half_float::half[]>& planeOut, std::unique_ptr<GainMapDecode>& async )
+                                HalfPlane& planeOut, std::unique_ptr<GainMapDecode>& async )
 {
     gray = false;
     const uint8_t* mapped = MappedData();
@@ -2262,7 +2264,7 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
     {
         jpeg_destroy_decompress( gcinfo.get() );
         half_float::half* plane = rawPlane;
-        delete[] plane;
+        free( plane );
         uint8_t* row = rawRow;
         delete[] row;
         return false;
@@ -2294,7 +2296,7 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
 
     try
     {
-        rawPlane = gray ? PixelAlloc<half_float::half>( gmW, gmH, 1 ) : PixelAlloc<half_float::half>( gmW, gmH, 4 );
+        rawPlane = PixelAllocUninitialized<half_float::half>( gmW, gmH, gray ? 1 : 4 );
 
         if( allowAsync && gmW == bw && gmH == bh )
         {
@@ -2377,7 +2379,7 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
                 {
                     gmBands.reset();
                     delete[] rowRaw;
-                    delete[] planeRaw;
+                    free( planeRaw );
                     throw;
                 }
                 planeOut.reset( planeRaw );
@@ -2439,7 +2441,7 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
                 jpeg_destroy_decompress( cinfoRaw );
                 delete cinfoRaw;
                 delete[] rowRaw;
-                delete[] planeRaw;
+                free( planeRaw );
                 throw;
             }
             planeOut.reset( planeRaw );
@@ -2467,7 +2469,7 @@ bool JpgLoader::PrepareGainMap( uint32_t bw, uint32_t bh, Channel* ch, bool& gra
     {
         if( gcinfo ) jpeg_destroy_decompress( gcinfo.get() );
         half_float::half* plane = rawPlane;
-        delete[] plane;
+        free( plane );
         rawPlane = nullptr;
         uint8_t* row = rawRow;
         delete[] row;
@@ -2576,7 +2578,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
 
     Channel ch[3] = {};
     bool gainGray = false;
-    std::unique_ptr<half_float::half[]> gainPlane;
+    HalfPlane gainPlane( nullptr, free );
     std::unique_ptr<GainMapDecode> gainAsync;
 
     uint32_t probeW = 0, probeH = 0;

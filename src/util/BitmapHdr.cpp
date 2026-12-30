@@ -4,6 +4,7 @@
 #include <ImfRgbaFile.h>
 #include <lcms2.h>
 #include <stb_image_resize2.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <tracy/Tracy.hpp>
@@ -28,7 +29,7 @@
 BitmapHdr::BitmapHdr( uint32_t width, uint32_t height, Colorspace colorspace, int orientation )
     : m_width( width )
     , m_height( height )
-    , m_data( PixelAlloc<half_float::half>( width, height ) )
+    , m_data( PixelAllocUninitialized<half_float::half>( width, height ) )
     , m_colorspace( colorspace )
     , m_orientation( orientation )
 {
@@ -36,12 +37,12 @@ BitmapHdr::BitmapHdr( uint32_t width, uint32_t height, Colorspace colorspace, in
 
 BitmapHdr::~BitmapHdr()
 {
-    delete[] m_data;
+    free( m_data );
 }
 
 void BitmapHdr::Resize( uint32_t width, uint32_t height, TaskDispatch* td )
 {
-    auto newData = PixelAlloc<half_float::half>( width, height );
+    auto newData = PixelAllocUninitialized<half_float::half>( width, height );
     STBIR_RESIZE resize;
     stbir_resize_init( &resize, m_data, m_width, m_height, 0, newData, width, height, 0, STBIR_RGBA, STBIR_TYPE_HALF_FLOAT );
     stbir_set_non_pm_alpha_speed_over_quality( &resize, 1 );
@@ -63,7 +64,7 @@ void BitmapHdr::Resize( uint32_t width, uint32_t height, TaskDispatch* td )
     {
         CheckPanic( stbir_resize_extended( &resize ), "Failed to resize image" );
     }
-    delete[] m_data;
+    free( m_data );
     m_data = newData;
     m_width = width;
     m_height = height;
@@ -100,7 +101,7 @@ void BitmapHdr::Crop( uint32_t x, uint32_t y, uint32_t width, uint32_t height )
 {
     CheckPanic( x + width <= m_width && y + height <= m_height, "Invalid crop" );
 
-    auto data = PixelAlloc<half_float::half>( width, height );
+    auto data = PixelAllocUninitialized<half_float::half>( width, height );
     auto dst = data;
     auto src = m_data + ( size_t( y ) * m_width + x ) * 4;
 
@@ -111,7 +112,7 @@ void BitmapHdr::Crop( uint32_t x, uint32_t y, uint32_t width, uint32_t height )
         dst += width * 4;
     }
 
-    delete[] m_data;
+    free( m_data );
     m_data = data;
     m_width = width;
     m_height = height;
@@ -242,7 +243,7 @@ void BitmapHdr::FlipVertical()
 {
     auto ptr1 = m_data;
     auto ptr2 = m_data + size_t( m_height - 1 ) * m_width * 4;
-    auto tmp = PixelAlloc<half_float::half>( m_width, 1 );
+    auto tmp = PixelAllocUninitialized<half_float::half>( m_width, 1 );
 
     const auto rowBytes = size_t( m_width ) * 4 * sizeof( half_float::half );
     for( uint32_t y=0; y<m_height/2; y++ )
@@ -254,7 +255,7 @@ void BitmapHdr::FlipVertical()
         ptr2 -= m_width * 4;
     }
 
-    delete[] tmp;
+    free( tmp );
 }
 
 void BitmapHdr::FlipHorizontal()
@@ -282,7 +283,7 @@ void BitmapHdr::FlipHorizontal()
 
 void BitmapHdr::Rotate90()
 {
-    auto tmp = PixelAlloc<half_float::half>( m_width, m_height );
+    auto tmp = PixelAllocUninitialized<half_float::half>( m_width, m_height );
 
     auto src = m_data;
     auto dst = tmp;
@@ -295,7 +296,7 @@ void BitmapHdr::Rotate90()
         }
     }
 
-    delete[] m_data;
+    free( m_data );
     m_data = tmp;
     std::swap( m_width, m_height );
 }
@@ -318,7 +319,7 @@ void BitmapHdr::Rotate180()
 
 void BitmapHdr::Rotate270()
 {
-    auto tmp = PixelAlloc<half_float::half>( m_width, m_height );
+    auto tmp = PixelAllocUninitialized<half_float::half>( m_width, m_height );
 
     auto src = m_data;
     auto dst = tmp;
@@ -331,7 +332,7 @@ void BitmapHdr::Rotate270()
         }
     }
 
-    delete[] m_data;
+    free( m_data );
     m_data = tmp;
     std::swap( m_width, m_height );
 }

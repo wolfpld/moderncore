@@ -2569,6 +2569,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
     std::unique_ptr<uint8_t[]> rowBuf;
     std::unique_ptr<float[]> floatChunk;
     std::unique_ptr<uint16_t[]> halfChunk;
+    std::unique_ptr<JpgBandDecoder> bands;
     try
     {
         chunkBufs[0].resize( (size_t)width * 4 * chunkRows );
@@ -2591,6 +2592,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         jerr.pub.error_exit = []( j_common_ptr cinfo ) { longjmp( ((JpgErrorMgr*)cinfo->err)->setjmp_buffer, 1 ); };
         if( setjmp( jerr.setjmp_buffer ) )
         {
+            bands.reset();
             if( m_td ) m_td->Sync();
             m_cinfo->err->output_message( (j_common_ptr)m_cinfo );
             jpeg_abort( (j_common_ptr)m_cinfo );
@@ -2602,6 +2604,7 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
 #endif
         jpeg_start_decompress( m_cinfo );
         CheckPanic( m_cinfo->output_width == width && m_cinfo->output_height == height, "JPEG output dimensions changed" );
+        bands = JpgBandDecoder::Create( m_cinfo, MappedData(), m_buf->size(), m_td, 0 );
 
         const auto comps = m_cinfo->output_components;
         bool altFailed = false;
@@ -2677,7 +2680,8 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
         {
             const uint32_t want = std::min( chunkRows, height - row );
             uint8_t* buf = chunkBufs[slot].data();
-            const uint32_t n = ReadJpegRows( m_cinfo, buf, rowPtrs.data(), rowBuf.get(), width, want, direct, comps );
+            const uint32_t n = bands ? bands->ReadRows( buf, want ) :
+                ReadJpegRows( m_cinfo, buf, rowPtrs.data(), rowBuf.get(), width, want, direct, comps );
             if( n == 0 ) break;
             if( pipeline && !syncPending() ) return failTransform();
 
@@ -2801,7 +2805,16 @@ bool JpgLoader::LoadHdrCore( Colorspace colorspace, BitmapHdr* outBitmap, RowSin
             jpeg_abort( (j_common_ptr)m_cinfo );
             return false;
         }
-        jpeg_finish_decompress( m_cinfo );
+        if( bands )
+        {
+            const bool decoded = bands->Finish();
+            jpeg_abort( (j_common_ptr)m_cinfo );
+            if( !decoded ) return false;
+        }
+        else
+        {
+            jpeg_finish_decompress( m_cinfo );
+        }
         return true;
     }
     catch( ... )

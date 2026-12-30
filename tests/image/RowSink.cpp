@@ -1176,6 +1176,39 @@ TEST_CASE( "RowSink output matches whole-frame decode", "[rowsink][parity]" )
             CHECK( sink.m_pixels == std::vector<uint8_t>( full->Data(), full->Data() + (size_t)c.w * c.h * 4 ) );
         }
     }
+    SECTION( "JPEG restart-marker HDR chunks equal sequential decode" )
+    {
+        const uint32_t w = 512, h = 5000;
+        const auto px = MakeRgba( w, h );
+        std::vector<uint8_t> rgb( (size_t)w * h * 3 );
+        for( size_t i = 0; i < (size_t)w * h; i++ ) for( int c = 0; c < 3; c++ ) rgb[i * 3 + c] = px[i * 4 + c];
+        const auto icc = SaveSrgbProfile();
+        const auto path = tmp.filePath( "rm_hdr.jpg" );
+        WriteJpeg( path.c_str(), rgb, w, h, true, false, &icc, 1 );
+        TaskDispatch td( 3, "tjbandhdr" );
+        td.WaitInit();
+        auto loader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, &td );
+        REQUIRE( loader );
+        REQUIRE( loader->IsHdr() );
+        RecordingSink sink( true );
+        std::string output;
+        {
+            LogLevelScope logScope( LogLevel::Debug );
+            OutputCapture capture;
+            REQUIRE( loader->LoadChunksHdr( sink, Colorspace::BT2020 ) );
+            output = stripAnsi( capture.getOutput() );
+        }
+        if( HasJpegColorspaceExtensions() )
+        {
+            CHECK( output.find( "JPEG: parallel band decode enabled" ) != std::string::npos );
+        }
+        CHECK( Sum( sink.m_counts ) == h );
+        auto refLoader = GetImageLoader( path.c_str(), ToneMap::Operator::PbrNeutral, nullptr );
+        REQUIRE( refLoader );
+        auto full = refLoader->LoadHdr( Colorspace::BT2020 );
+        REQUIRE( full );
+        CHECK( sink.m_pixels == std::vector<uint8_t>( (const uint8_t*)full->Data(), (const uint8_t*)full->Data() + sink.m_pixels.size() ) );
+    }
 
     SECTION( "Empty final restart interval uses safe sequential fallback" )
     {

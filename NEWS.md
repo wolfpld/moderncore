@@ -1,5 +1,113 @@
 # Changelog
 
+## 20270101
+
+### Benchmarks
+
+This release brings substantial improvements in image loading times. Some examples:
+
+- 1920×1080 HDR EXR: 13.4 ms → 9.7 ms (1.38× faster)
+- 9504×6336 HDR AVIF: 908 ms → 215 ms (4.22× faster)
+- 9504×6336 HDR JPEG XL: 197 ms → 150 ms (1.31× faster)
+- 8192x5464 wide gamut JPEG: 536 ms → 86 ms (6.21× faster)
+- 6144×8160 HDR JPEG: 478 ms → 106 ms (4.5× faster)
+- 8736×5856 SDR HEIF: 1106 ms → 130 ms (8.51× faster)
+- 8736×5856 SDR AVIF: 57.9 ms → 19.8 ms (2.92× faster)
+- 3024×4032 HDR HEIF: 163 ms -> 130 ms (1.26× faster)
+
+### iv
+
+- Added support for animated images.
+  - Animations can be saved and transferred via clipboard as APNG files.
+- Initial support for displaying vector images (SVG, PDF). Currently the images are rasterized at load time and are not updated when zooming.
+- Images are now uploaded in chunks through a ring buffer instead of being decoded in whole to a large staging buffer. This enables decode and upload at the same time. The host image copy mechanism is used where available to skip copying pixel data to the staging buffer.
+- The MIP chain is now generated with GPU compute.
+- Implemented tiling engine for images larger than the maximum texture size supported by GPU (typically 16K or 32K).
+  - Large images are currently decoded into a RAM-backed full-image-size buffer. There is no chunked upload yet. The buffer serves as L0 tile source.
+  - MIP level tiles are generated on GPU and stored LZ4 compressed in RAM.
+  - Tiles VRAM residency is governed by a LRU cache that is at least 2 GB and at most a quarter of VRAM.
+- Switching between HDR and SDR modes no longer resets the view.
+- Image orientation is now handled by GPU geometry, saving time previously needed for orientation normalization. Orientation is preserved when images are saved or transferred via clipboard.
+- Fixed various problems with HDR reference white level.
+  - Should be 203 nits, was 100 nits in some cases.
+  - Sometimes the 2.03 scaling was applied twice.
+- Directory listing is now sorted in natural order.
+- Added key repeat handling.
+- Original image name is provided for clipboard operations via the application/x-kde-suggestedfilename mechanism.
+- Window title is updated after saving an image.
+- Reduced PNG compression level when copying images (~2.6× speedup) and saving.
+- Various Wayland and image saving fixes.
+
+### moderncore
+
+- Added loaders for uncompressed DICOM, animated GIF, Windows icons/cursors (ICO, CUR, ANI), and Xcursor cursors (with animations).
+- Implemented animation loading for PNG (APNG), HEIF, AVIF and JPEG XL images.
+- Reworked compressed texture support. Texture formats are now independent from the containers they are placed in.
+  - KTX1/KTX2 is now supported, including zstd/zlib supercompression.
+  - PVR now supports v2 and v3 headers.
+  - Proper handling of metadata flags in containers.
+  - Uncompressed texture formats are now supported.
+  - Block Compression support is now complete: BC1-BC7, BC6H.
+  - BC1 c0 ≤ c1 mode now decodes as transparent or black, depending on the container metadata. If no metadata is available, defaults to transparent.
+  - BC3 blocks with reversed endpoint order now always use four-color interpolation.
+  - Added 2D ASTC decoding including HDR.
+  - Added ETC2 RGB8 A1 punchthrough alpha decoding.
+  - Added signed EAC R11/RG11 decoding.
+- HDR images are now processed and stored in half-float.
+- Improved PNG loader.
+  - Proper handling of color profiles and metadata.
+  - HDR support.
+  - Added support for the tRNS transparency mode.
+  - Load orientation metadata from eXIf tag.
+- Improved JPEG loader.
+  - Fixed alternate color space gain maps.
+  - Support shared-denominator gain map data.
+  - Support per-channel LUTs.
+  - Gain map decoding is now chunked and done in parallel with the base image.
+  - Invalid gain map values are now clamped.
+  - Enabled parallel decoding when the image contains restart markers.
+  - Alpha channel handling has been optimized in cases when ICC transforms are active.
+  - Single channel gain maps are no longer expanded into RGBA.
+  - Gain map is now applied in parallel.
+- Improved RAW images loader.
+  - HDR white level no longer depends on bit depth.
+  - The HDR reference white level is now set at a 0.75 knee after which the highlights are amplified.
+  - Pixel conversion is now parallelized.
+- Improved JPEG XL loader.
+  - Images now have a proper reference white level.
+  - Added support for CMYK, grayscale.
+  - Built-in CMS is used instead of lcms2.
+  - Scaled HDR images are decoded directly into half precision, avoiding a full-frame float32 temporary buffer.
+- Improved HEIF / AVIF loader.
+  - Fixed identity matrix images decoding as magenta.
+  - Enabled parallel decoding.
+  - Fixed base / gain map color matrix mismatch.
+  - Primaries matrices were applied to PQ/HLG encoded pixels instead of linear light.
+  - Input profiles are built from the coded transfer function instead of a fixed 2.2 gamma.
+  - Limited-range expansion was done twice.
+  - Improved ICC profile handle vs image selection.
+  - Fixed normalization of alpha samples.
+  - Fixed gain map resize / linearize order.
+  - Color conversion is parallelized.
+  - Gain-map preparation is parallelized and uses a precomputed half-precision LUT.
+- Image row decoding is now overlapping with ICC transforms when chunk streaming in PNG, JPEG, EXR.
+- Image file contents are now prefetched in PNG, JPEG, JPEG XL and WebP loaders to make sure decompression doesn't stall waiting for data (was ~60% kernel time paging in cold files).
+- ICC color transforms improvements.
+  - Common transforms now have fast paths that are orders of magnitude faster than the generic lcms2 approach.
+  - Identity transforms are skipped altogether.
+  - Transforms are now performed in parallel in PNG, JPEG, EXR and HEIF loaders.
+  - Precomputed LUTs are used where applicable.
+- Proper handling of premultiplied alpha in various image formats.
+- Improved HLG handling by applying BT.2100 OOTF.
+- The AgX tonemapper was applying gamma correction twice.
+- Various bug fixes and hardenings.
+
+### Build system
+
+- Added `-DBUILD_IV=OFF` option for vv-only builds.
+- `BUILD_TESTS` is enabled only for top-level builds.
+
+
 ## 20260308
 
 ### iv
@@ -11,6 +119,7 @@
   - May be toggled with a command-line parameter `-H`, `--hdr`.
   - May be toggled at runtime with the `H` key.
   - Will reload the image, if possible (if the image has been loaded from a file on disk and hasn't been modified).
+
 
 ## 20260222
 
@@ -47,7 +156,6 @@ Added a new utility to load a HDR image and save it to disk in EXR format.
 - Added CMake presets (`debug`, `release`, `static`, `profile`, `tsan`, `coverage`)
 - Added framework for unit testing and coverage analysis.
 
----
 
 ## 20250421
 
@@ -62,7 +170,6 @@ Added a new utility to load a HDR image and save it to disk in EXR format.
 - Image loaders now expect expanded ~ in home paths.
 - Significantly improved speed of image format detection.
 
----
 
 ## 20250323
 

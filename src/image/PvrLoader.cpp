@@ -33,8 +33,9 @@ PvrLoader::PvrLoader( std::shared_ptr<FileWrapper> file, ToneMap::Operator tonem
         if( fread( header, 1, sizeof( header ), *m_file ) != sizeof( header ) ) return;
         if( memcmp( header + 44, "PVR!", 4 ) != 0 ) return;
 
-        const uint32_t pf = header[16];
-        const uint32_t flags = uint32_t( header[17] ) | ( uint32_t( header[18] ) << 8 ) | ( uint32_t( header[19] ) << 16 );
+        const uint32_t flags = uint32_t( header[16] ) | ( uint32_t( header[17] ) << 8 ) |
+                               ( uint32_t( header[18] ) << 16 ) | ( uint32_t( header[19] ) << 24 );
+        const uint32_t pf = flags & 0xFF;
         if( flags & 0x200 ) return; // Twiddled texture data is unsupported.
 
         switch( pf )

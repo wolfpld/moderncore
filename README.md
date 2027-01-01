@@ -46,7 +46,7 @@ For viewing PDF files, you must have the Poppler library (glib backend) installe
 
 ## High dynamic range
 
-Loading of HDR images is supported for OpenEXR, HEIC, AVIF, JPEG, JPEG XL, RGBE, BC6H, and HDR ASTC formats.
+Loading of HDR images is supported for OpenEXR, HEIC, AVIF, JPEG, JPEG XL, PNG, RGBE, BC6H, and HDR ASTC formats.
 
 HDR gain maps are supported in JPEG and Apple HEIC files.
 

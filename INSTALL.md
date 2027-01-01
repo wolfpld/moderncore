@@ -4,6 +4,7 @@ ModernCore requires the following libraries:
 
 ### Core Dependencies
 - cairo
+- giflib
 - lcms2
 - libheif
 - libjpeg
@@ -15,6 +16,7 @@ ModernCore requires the following libraries:
 - libsixel
 - libtiff
 - libwebp
+- libzstd
 - OpenEXR
 - pugixml
 - zlib (zlib-ng recommended)

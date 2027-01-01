@@ -140,7 +140,12 @@ bool SkipItemContents( const uint8_t* data, size_t size, size_t& p, bool implici
         {
             const uint8_t* vr = data + p + 4;
             if( !( vr[0] >= 'A' && vr[0] <= 'Z' && vr[1] >= 'A' && vr[1] <= 'Z' ) ) return false;
-            if( IsLongVR( vr ) ) { len = ReadU32( data + p + 8, big ); hdr = 12; }
+            if( IsLongVR( vr ) )
+            {
+                if( p + 12 > size ) return false;
+                len = ReadU32( data + p + 8, big );
+                hdr = 12;
+            }
             else { len = ReadU16( data + p + 6, big ); hdr = 8; }
         }
 
@@ -192,7 +197,12 @@ bool DicomLoader::ParseHeader( const uint8_t* data, size_t size )
 
         uint32_t len;
         size_t hdr;
-        if( IsLongVR( vr ) ) { len = ReadU32( data + p + 8, false ); hdr = 12; }
+        if( IsLongVR( vr ) )
+        {
+            if( p + 12 > size ) break;
+            len = ReadU32( data + p + 8, false );
+            hdr = 12;
+        }
         else { len = ReadU16( data + p + 6, false ); hdr = 8; }
         if( p + hdr + len > size ) break;
 
@@ -255,7 +265,13 @@ bool DicomLoader::ParseDataset( Info& info, const uint8_t* data, size_t size, si
         {
             const uint8_t* vr = data + p + 4;
             if( !( vr[0] >= 'A' && vr[0] <= 'Z' && vr[1] >= 'A' && vr[1] <= 'Z' ) ) return false;
-            if( IsLongVR( vr ) ) { len = ReadU32( data + p + 8, big ); val = data + p + 12; hdr = 12; }
+            if( IsLongVR( vr ) )
+            {
+                if( p + 12 > size ) return false;
+                len = ReadU32( data + p + 8, big );
+                val = data + p + 12;
+                hdr = 12;
+            }
             else { len = ReadU16( data + p + 6, big ); val = data + p + 8; hdr = 8; }
         }
 

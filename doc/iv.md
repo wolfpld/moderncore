@@ -52,6 +52,16 @@ This is not a problem in iv, where close-ups of images are properly filtered so 
 
 </div>
 
+### Large image support
+
+Images of virtually any size can be loaded with iv, given you have enough system resources for it. The image below shows a 114K×129K 20 GB PNG file at three different zoom levels.
+
+<div align="center">
+
+![Large image](screenshots/128k.avif)
+
+</div>
+
 ### Usage
 
 To load an image in iv you can:

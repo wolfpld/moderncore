@@ -898,7 +898,7 @@ std::unique_ptr<BitmapHdr> KtxLoader::LoadHdr( Colorspace colorspace )
     };
     if( !ValidateSurface( surface ) ) return nullptr;
 
-    auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, colorspace );
+    auto hdr = std::make_unique<BitmapHdr>( m_width, m_height, sourceColorspace );
     if( !DecodeSurfaceHdr( surface, reinterpret_cast<uint16_t*>( hdr->Data() ), m_width * 8 ) ) return nullptr;
     ApplyKtxHdrPost( *hdr, m_flipHorizontal, m_flipVertical, m_premultipliedAlpha, m_transferFunction );
     if( sourceColorspace != colorspace ) hdr->SetColorspace( colorspace, m_td );

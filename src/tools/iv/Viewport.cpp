@@ -1204,7 +1204,9 @@ bool Viewport::CopyToClipboard( std::shared_ptr<BitmapAnim> anim )
     m_clipboard.reset();
     m_clipboardAnim = std::move( cropped );
     const auto& frame = m_clipboardAnim->GetFrame( 0 );
-    m_clipboardClip = { { 0, 0 }, { frame.bmp->Width(), frame.bmp->Height() } };
+    const int orientation = Orientation::Normalize( frame.bmp->Orientation() );
+    m_clipboardClip = { { 0, 0 }, { Orientation::DisplayWidth( frame.bmp->Width(), frame.bmp->Height(), orientation ),
+                                    Orientation::DisplayHeight( frame.bmp->Width(), frame.bmp->Height(), orientation ) } };
 
     static constexpr WaylandDataSource::Listener listener = {
         .OnSend = Method( SendClipboard ),
